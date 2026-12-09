@@ -1,0 +1,1475 @@
+"""SIP UDP/TCP/TLS client, bounded transactions and RTP/G.711 media.
+
+Scope: REGISTER, INVITE, ACK, BYE and incoming calls via a configured peer.
+Optional SRTP audio and limited plain RTP/JPEG LAN video.
+No full RFC dialog implementation or PSTN interoperability claim.
+"""
+from __future__ import annotations
+from .sip_address import sip_host, hostport, udp_family, peer_endpoint
+import hashlib, re, secrets, socket, struct, time, threading
+
+
+def _md5(value: str) -> str:
+    return hashlib.md5(value.encode("utf-8")).hexdigest()
+
+
+def parse_digest_challenge(value: str) -> dict:
+    value = value.strip()
+    if value.lower().startswith("digest "):
+        value = value[7:]
+    pairs = {}
+    for m in re.finditer(r'([A-Za-z][A-Za-z0-9_-]*)\s*=\s*(?:"((?:\\.|[^"])*)"|([^,\s]+))', value):
+        pairs[m.group(1).lower()] = (m.group(2) if m.group(2) is not None else m.group(3)).replace(r'\"', '"')
+    if not pairs.get("realm") or not pairs.get("nonce"):
+        raise ValueError("SIP Digest challenge 缺少 realm 或 nonce")
+    return pairs
+
+
+def digest_authorization(username, password, method, uri, challenge, nc="00000001", cnonce=None):
+    cnonce = cnonce or secrets.token_hex(8)
+    realm, nonce = challenge["realm"], challenge["nonce"]
+    algorithm = challenge.get("algorithm", "MD5").upper()
+    base = algorithm.removesuffix('-SESS')
+    names = {'MD5':'md5', 'SHA-256':'sha256', 'SHA-512-256':'sha512_256'}
+    if base not in names:
+        raise ValueError(f"暂不支持 SIP Digest 算法：{algorithm}")
+    def H(value): return hashlib.new(names[base], value.encode('utf-8')).hexdigest()
+    ha1 = H(f"{username}:{realm}:{password}")
+    if algorithm.endswith('-SESS'):
+        ha1 = H(f"{ha1}:{nonce}:{cnonce}")
+    ha2 = H(f"{method}:{uri}")
+    qop_values = challenge.get("qop", "")
+    qop = "auth" if "auth" in [x.strip() for x in qop_values.split(",")] else ""
+    if qop_values and not qop: raise ValueError('不支持服务端要求的 Digest qop')
+    response = H(f"{ha1}:{nonce}:{nc}:{cnonce}:{qop}:{ha2}") if qop else H(f"{ha1}:{nonce}:{ha2}")
+    fields = [f'username="{username}"', f'realm="{realm}"', f'nonce="{nonce}"',
+              f'uri="{uri}"', f'response="{response}"', f'algorithm={algorithm}']
+    if qop:
+        fields += [f"qop={qop}", f"nc={nc}", f'cnonce="{cnonce}"']
+    elif algorithm.endswith('-SESS'):
+        fields.append(f'cnonce="{cnonce}"')
+    if challenge.get("opaque"):
+        fields.append(f'opaque="{challenge["opaque"]}"')
+    return "Digest " + ", ".join(fields)
+
+
+def parse_sip_message(data: bytes):
+    text = data.decode("utf-8", "replace")
+    head, _, body = text.partition("\r\n\r\n")
+    lines = head.split("\r\n")
+    headers = {}
+    for line in lines[1:]:
+        if ":" in line:
+            k, v = line.split(":", 1); k=k.strip().lower(); headers.setdefault({"v":"via","f":"from","t":"to","i":"call-id","m":"contact","l":"content-length","c":"content-type"}.get(k,k), v.strip())
+    status = None
+    if lines and lines[0].startswith("SIP/2.0 "):
+        try: status = int(lines[0].split()[1])
+        except (ValueError, IndexError): pass
+    return (lines[0] if lines else ""), headers, body, status
+
+
+G711_CODECS = {0: 'PCMU/8000', 8: 'PCMA/8000'}
+AUDIO_CODECS = {**G711_CODECS, 9:'G722/8000', 111:'opus/48000/2'}
+HD_PAYLOADS = (9,111)
+
+
+def validate_payloads(payloads):
+    pts=tuple(dict.fromkeys(payloads))
+    if not pts or any(pt not in AUDIO_CODECS for pt in pts):
+        raise ValueError('不支持的音频编码')
+    return pts
+
+
+def build_audio_sdp(host, port, payloads, direction="sendrecv", origin=None, version=1, *, secure_key=None, rtcp_port=None, rtcp_host=None):
+    import ipaddress
+    pts=validate_payloads(payloads)
+    if direction not in ("sendrecv","sendonly","recvonly","inactive"):raise ValueError("无效媒体方向")
+    address=ipaddress.ip_address(str(host))
+    if address.is_unspecified or address.is_multicast:raise ValueError('无效本地媒体地址')
+    family=f'IP{address.version}';host=str(address)
+    protocol='RTP/SAVP' if secure_key is not None else 'RTP/AVP'
+    crypto=''
+    if secure_key is not None:
+        from .secure_media import crypto_line
+        crypto=crypto_line(secure_key)
+    rtcp=''
+    if rtcp_host is not None and rtcp_port is None:raise ValueError('RTCP 地址须同时指定端口')
+    if rtcp_port is not None:
+        raddr=ipaddress.ip_address(str(rtcp_host or host))
+        if raddr.is_unspecified or raddr.is_multicast or raddr.is_link_local or (raddr.version==4 and int(raddr)==0xffffffff) or not 1<=int(rtcp_port)<=65535 or (str(raddr)==host and int(rtcp_port)==int(port)):raise ValueError('无效 RTCP 地址或端口')
+        suffix=f' IN IP{raddr.version} {raddr}' if str(raddr)!=host else ''
+        rtcp=f'a=rtcp:{int(rtcp_port)}{suffix}\r\n'
+    return (f'v=0\r\no=NexusLink {int(time.time()) if origin is None else origin} {int(version)} IN {family} {host}\r\ns=NexusLink call\r\nc=IN {family} {host}\r\nt=0 0\r\n'
+            f'm=audio {int(port)} {protocol} {" ".join(map(str,pts))}\r\n'
+            + ''.join(f'a=rtpmap:{pt} {AUDIO_CODECS[pt]}\r\n' for pt in pts)
+            + f'a=ptime:20\r\na={direction}\r\n'+rtcp+crypto)
+
+
+def parse_sdp_audio(body: str, allowed_payloads=(0,8), *, allow_direction=False, secure=False) -> dict:
+    """Parse the connection address and first audio media line from SDP."""
+    import ipaddress
+    session_host=None; media_host=None; session_connection=False; media_connection=False; media=None; codec_map={}; section=None; session_direction=None; media_direction=None; rtcp_port=None; rtcp_host=None; rtcp_unsupported=False; crypto=[]
+    for raw in body.splitlines():
+        line=raw.strip()
+        if line.startswith('m='):
+            if section=='audio': break
+            section=line[2:].split()[0] if line[2:].split() else ''
+            if section=='audio':
+                fields=line[8:].split()
+                if len(fields)<3 or not all(x.isascii() and x.isdecimal() and len(x)<=3 and int(x)<=127 for x in fields[2:]): raise ValueError('无效 SDP 音频行或负载编号')
+                media={'port':int(fields[0]),'protocol':fields[1],'payloads':[int(x) for x in fields[2:]]}
+        elif line.startswith('c='):
+            host=None
+            if line.startswith('c='):
+                parts=line.split()
+                if len(parts)!=3 or parts[0]!='c=IN' or parts[1] not in ('IP4','IP6'):
+                    raise ValueError('无效 SDP 连接地址')
+                parsed=ipaddress.ip_address(parts[2])
+                if getattr(parsed,'scope_id',None) or parsed.version!=int(parts[1][-1]) or parsed.is_unspecified or parsed.is_multicast or parsed.is_link_local:
+                    raise ValueError('无效 SDP 连接地址')
+                host=str(parsed)
+            if section is None:
+                if session_connection:raise ValueError('重复 SDP 会话连接地址')
+                session_host=host;session_connection=True
+            elif section=='audio':
+                if media_connection:raise ValueError('重复 SDP 音频连接地址')
+                media_host=host;media_connection=True
+        elif line in ('a=sendrecv','a=sendonly','a=recvonly','a=inactive'):
+            if section is None:
+                if session_direction is not None:raise ValueError('重复 SDP 会话媒体方向')
+                session_direction=line[2:]
+            elif section=='audio':
+                if media_direction is not None:raise ValueError('重复 SDP 音频媒体方向')
+                media_direction=line[2:]
+        elif section=='audio' and line=='a=rtcp-mux-only':
+            raise ValueError('对端要求 RTCP multiplex，本端不支持')
+        elif section=='audio' and line.startswith('a=rtcp:'):
+            parts=line[7:].split()
+            try:
+                if rtcp_port is not None:rtcp_unsupported=True
+                if len(parts)==4 and parts[1:3] in (['IN','IP4'],['IN','IP6']):
+                    rtcp_host=ipaddress.ip_address(parts[3])
+                    if rtcp_host.version!=int(parts[2][-1]):raise ValueError('RTCP address family mismatch')
+                elif len(parts)!=1:rtcp_unsupported=True
+                rtcp_port=int(parts[0])
+                if not 1<=rtcp_port<=65535:rtcp_unsupported=True
+            except (IndexError,ValueError):rtcp_unsupported=True
+        elif section=='audio' and line in ('a=rtcp-mux','a=rtcp-mux-only'):
+            rtcp_unsupported=True
+        elif section=='audio' and line.startswith('a=crypto:'):crypto.append(line[9:])
+        elif section=='audio' and line.startswith('a=rtpmap:'):
+            try:
+                left,right=line[9:].split(None,1); pt=int(left)
+            except (ValueError,TypeError): raise ValueError('无效 SDP 编码映射') from None
+            if not 0<=pt<=127 or pt in codec_map:raise ValueError('重复或非法 SDP 编码映射')
+            codec_map[pt]=right.strip()
+    if not media or not 1<=media['port']<=65535: raise ValueError('无效 SDP 音频端口')
+    addr=ipaddress.ip_address((media_host if media_connection else session_host) or '')
+    if addr.is_unspecified or addr.is_multicast or addr.is_link_local or (addr.version==4 and int(addr)==0xffffffff): raise ValueError('无效 SDP 音频地址')
+    allowed=validate_payloads(allowed_payloads)
+    def matches(pt):
+        expected=AUDIO_CODECS[pt].upper()
+        if pt==111:return codec_map.get(pt,'').upper()==expected
+        return codec_map.get(pt,expected).upper() in (expected,expected+'/1')
+    negotiated=tuple(dict.fromkeys(pt for pt in media['payloads'] if pt in allowed and matches(pt)))
+    if media['protocol']!=('RTP/SAVP' if secure else 'RTP/AVP') or not negotiated:
+        raise ValueError('媒体加密模式或编码与配置不匹配')
+    if secure:
+        from .secure_media import parse_crypto
+        media['remote_key']=parse_crypto(crypto)
+    elif crypto:raise ValueError('普通 RTP 不接受密钥描述')
+    media['direction']=media_direction or session_direction or 'sendrecv'
+    if not allow_direction and media['direction']!='sendrecv':raise ValueError('初始通话仅支持双向 SDP 音频')
+    if rtcp_host is not None and (rtcp_host.is_unspecified or rtcp_host.is_multicast or rtcp_host.is_link_local or (rtcp_host.version==4 and int(rtcp_host)==0xffffffff)):rtcp_unsupported=True
+    if (rtcp_host is None or rtcp_host==addr) and rtcp_port==media['port']:rtcp_unsupported=True
+    media['rtcp_port']=0 if rtcp_unsupported else (rtcp_port or (media['port']+1 if media['port']<65535 else 0)); media['rtcp_host']=str(rtcp_host or addr); media['host']=str(addr); media['codecs']=codec_map; media['negotiated_payloads']=negotiated; media['payload_type']=negotiated[0]
+    return media
+
+
+def validate_media_advertise(host='',port=0):
+    """Explicit static IPv4/IPv6 media mapping. Does not open NAT rules."""
+    import ipaddress
+    host=str(host or '').strip();port=int(port or 0)
+    if host:
+        addr=ipaddress.ip_address(host)
+        if getattr(addr,'scope_id',None) or addr.is_unspecified or addr.is_multicast or addr.is_loopback or addr.is_link_local or (addr.version==4 and int(addr)==0xffffffff):
+            raise ValueError('媒体映射须使用有效可达单播 IPv4/IPv6 地址')
+        host=str(addr)
+    if not 0<=port<=65534 or (port and not host):raise ValueError('媒体映射端口须为0或1–65534，指定端口须指定地址')
+    return host,port
+
+
+class HoldUncertain(RuntimeError):
+    """The peer may have changed media state; keep audio closed until hangup."""
+
+
+class CallCancelled(RuntimeError):
+    def __init__(self, message, answered=False):
+        super().__init__(message);self.answered=answered
+
+
+class SipClient:
+    """Synchronous SIP client using one configured proxy connection."""
+    def __init__(self, server, port, username, password, domain=None, transport="UDP", timeout=5, sock=None, tls_ca=None, payloads=(0,8), secure_media=False, media_advertise_host="", media_advertise_port=0, stun_host="", stun_port=3478, turn_host="", turn_port=3478, turn_user="", turn_password="", ice_enabled=False, ice_bind_host=''):
+        self.ice_enabled=bool(ice_enabled);self.ice_agent=None
+        self.ice_bind_host=str(ice_bind_host or '').strip()
+        if self.ice_bind_host:
+            if not self.ice_enabled:raise ValueError('指定 ICE 本地地址前必须启用 ICE')
+            import ipaddress
+            bind_addr=ipaddress.ip_address(self.ice_bind_host)
+            if getattr(bind_addr,'scope_id',None) or bind_addr.is_unspecified or bind_addr.is_multicast or bind_addr.is_link_local:raise ValueError('ICE 本地地址必须是明确的可路由单播地址（不含接口作用域或链路本地地址）')
+            self.ice_bind_host=str(bind_addr)
+        if self.ice_enabled and (media_advertise_host or media_advertise_port):raise ValueError("ICE 与静态映射不能同时启用")
+        self.turn_host=str(turn_host or "").strip();self.turn_port=int(turn_port);self.turn_user=turn_user;self.turn_password=turn_password
+        if self.turn_host and ((stun_host and not self.ice_enabled) or media_advertise_host or media_advertise_port):raise ValueError("TURN 与 STUN/手工映射不能同时启用")
+        if self.turn_host and (not turn_user or not turn_password or not 1<=self.turn_port<=65535):raise ValueError("TURN 配置不完整")
+        self.stun_host=str(stun_host or "").strip();self.stun_port=int(stun_port);self.discovered_media=None;self.discovered_rtcp_port=None;self.discovered_rtcp_host=None
+        if self.stun_host and (media_advertise_host or media_advertise_port):raise ValueError("STUN 与手工映射不能同时启用")
+        if not 1<=self.stun_port<=65535:raise ValueError("STUN 端口无效")
+        self.media_advertise_host,self.media_advertise_port=validate_media_advertise(media_advertise_host,media_advertise_port)
+        self.transport = transport.upper()
+        if self.transport not in ("UDP", "TCP", "TLS"):
+            raise ValueError("SIP 传输协议无效")
+        self.secure_media=bool(secure_media)
+        if self.secure_media:
+            if self.transport!='TLS':raise ValueError('SRTP 必须使用 TLS 信令')
+            from .secure_media import library
+            library()
+        self.tls_ca = tls_ca
+        self.payloads=validate_payloads(payloads)
+        if any(pt in HD_PAYLOADS for pt in self.payloads):
+            if len(self.payloads)!=1:raise ValueError("高清编码暂需单独选择")
+            from .hd_codecs import check_available
+            check_available(self.payloads[0])
+        self.registration_wanted=False;self.retry_at=0;self.retry_delay=2
+        self.cancel_requested = threading.Event()
+        self.dialing = False
+        self.server, self.port = server, int(port)
+        self.username, self.password = username, password
+        self.domain = sip_host(domain or server); self.timeout = float(timeout); self.sock = sock
+        self.pending_incoming = None; self.incoming_finals = {}; self.refresh_due_at = float("inf"); self.registered_until = 0; self.registered = False; self.expires = 300; self.call_id = secrets.token_hex(12)
+        self.local_host = "0.0.0.0"; self.local_port = 0; self.cseq = 1
+        self.communication_archive=None;self.message_finals={};self.last_invite_id=None
+
+    def media_address(self,local_host,local_port):
+        if (self.ice_enabled or self.turn_host or self.stun_host) and not self.discovered_media:raise ValueError("请先预留实际媒体端口并完成 NAT 地址发现")
+        return self.discovered_media or (self.media_advertise_host or local_host,self.media_advertise_port or int(local_port))
+
+    def reserve_media(self,port):
+        import ipaddress
+        from .stun import MediaReservation
+        self.discovered_media=None;self.discovered_rtcp_port=None;self.discovered_rtcp_host=None
+        if self.ice_agent:
+            self.ice_agent.close()
+            self.ice_agent=None
+        if self.ice_enabled:
+            from .ice import IceReservation
+            if self.ice_bind_host:
+                host=self.ice_bind_host
+            else:
+                with socket.socket(udp_family(self.server,self.port),socket.SOCK_DGRAM) as probe:
+                    probe.connect((self.server,self.port));host=probe.getsockname()[0]
+            reservation=IceReservation(host,port,not bool(self.pending_incoming),stun_host=self.stun_host,stun_port=self.stun_port,turn_host=self.turn_host,turn_port=self.turn_port,turn_user=self.turn_user,turn_password=self.turn_password)
+            try:
+                self.ice_agent=reservation.agent
+                self.discovered_media,rtcp=self.ice_agent.mappings;self.discovered_rtcp_host,self.discovered_rtcp_port=rtcp
+                if self.pending_incoming:
+                    self.ice_agent.set_remote(self.pending_incoming['request'].body.decode('utf-8'),self.pending_incoming['media'])
+                return reservation
+            except BaseException:reservation.close();self.ice_agent=None;raise
+        if self.turn_host:
+            from .turn import TurnReservation
+            reservation=TurnReservation(port,self.turn_host,self.turn_port,self.turn_user,self.turn_password)
+            self.discovered_media,rtcp=reservation.relay_mappings()
+            self.discovered_rtcp_host,self.discovered_rtcp_port=rtcp
+            return reservation
+        media_family=(socket.AF_INET6 if ipaddress.ip_address(self.media_advertise_host).version==6 else socket.AF_INET) if self.media_advertise_host else (socket.AF_INET if self.stun_host else self._signal_family())
+        reservation=MediaReservation(port,family=media_family)
+        try:
+            if self.stun_host:
+                self.discovered_media,rtcp=reservation.mappings(self.stun_host,self.stun_port)
+                self.discovered_rtcp_host,self.discovered_rtcp_port=rtcp
+            return reservation
+        except BaseException:
+            reservation.close();raise
+
+    def _signal_family(self):
+        if self.sock is not None:
+            return socket.AF_INET6 if ":" in self.sock.getsockname()[0] else socket.AF_INET
+        return udp_family(self.server,self.port)
+
+    def _socket(self):
+        if self.sock is None:
+            if self.transport == "UDP":
+                family=udp_family(self.server,self.port)
+                self.sock = socket.socket(family, socket.SOCK_DGRAM)
+                if family==socket.AF_INET6:self.sock.setsockopt(socket.IPPROTO_IPV6,socket.IPV6_V6ONLY,1)
+                self.sock.settimeout(self.timeout); self.sock.bind(("::" if family==socket.AF_INET6 else "", 0))
+            else:
+                from .sip_transport import SipStream
+                self.sock = SipStream(self.server, self.port, self.timeout, self.transport == "TLS", self.tls_ca)
+        return self.sock
+
+    def _match_response(self, data, peer, request):
+        from .sip_server import parse, branch, tag
+        if not self._trusted_peer(peer): return None
+        try:
+            msg=parse(data)
+            status=int(msg.start.split()[1]) if msg.start.startswith('SIP/2.0 ') else 0
+            if not 100<=status<=699: return None
+            if (msg.get('call-id')!=request.get('call-id') or msg.get('cseq')!=request.get('cseq')
+                or not branch(request) or branch(msg)!=branch(request) or tag(msg.get('from'))!=tag(request.get('from'))): return None
+            return parse_sip_message(data)
+        except (ValueError, IndexError, UnicodeError): return None
+
+    def _transaction(self, packet, deadline, invite=False, cancelable=True, provisional_callback=None):
+        """One transaction owner; UDP retransmits, TCP/TLS does not."""
+        from .sip_server import parse, Message
+        request=parse(packet); s=self._socket(); destination=(self.server,self.port)
+        try:s.sendto(packet,destination)
+        except OSError:
+            if self.transport!='UDP':self.close()
+            raise
+        interval=.5; next_send=time.monotonic()+interval
+        provisional=False; cancel=None; cancel_packet=None; cancel_done=False; cancel_next=0; cancel_interval=.5
+        while time.monotonic()<deadline:
+            now=time.monotonic()
+            if invite and cancelable and self.cancel_requested.is_set() and provisional and cancel is None:
+                headers=[(k,v) for k,v in request.headers if k in ('via','from','to','call-id','route','max-forwards')]
+                headers.append(('cseq',request.get('cseq').split()[0]+' CANCEL'))
+                cancel=Message('CANCEL '+request.start.split()[1]+' SIP/2.0',headers)
+                cancel_packet=cancel.wire();s.sendto(cancel_packet,destination)
+                cancel_next=now+.5
+                # Cancellation should not wait the original 45-second dialing timeout.
+                deadline=now+5
+            wait=deadline-now
+            if self.transport == 'UDP' and not (invite and provisional):
+                if now>=next_send:
+                    s.sendto(packet,destination); interval=min(4,interval*2); next_send=now+interval
+                wait=min(wait,max(.001,next_send-now))
+            if cancel and not cancel_done and self.transport=='UDP':
+                if now>=cancel_next:
+                    s.sendto(cancel_packet,destination);cancel_interval=min(4,cancel_interval*2);cancel_next=now+cancel_interval
+                wait=min(wait,max(.001,cancel_next-now))
+            if invite:wait=min(wait,.1)
+            s.settimeout(max(.001,wait))
+            try: data,peer=s.recvfrom(65535)
+            except socket.timeout:continue
+            except (OSError, ValueError):
+                if self.transport!='UDP':self.close()
+                raise
+            if cancel:
+                cancelled=self._match_response(data,peer,cancel)
+                if cancelled is not None:
+                    if cancelled[3]>=200:cancel_done=True
+                    continue
+            result=self._match_response(data,peer,request)
+            if result is None:
+                if data.startswith(b'MESSAGE '):self._handle_incoming_request(data,peer)
+                continue
+            if provisional_callback is not None and invite and result[3]<200:
+                provisional_callback(result[3],result[1],result[2],peer)
+            if result[3]<200:
+                provisional=True
+                if not invite:interval=4;next_send=time.monotonic()+interval
+                continue
+            return (*result,peer)
+        raise TimeoutError('SIP '+request.get('cseq')+' 等待响应超时，远端状态未确认')
+
+    def request_cancel(self):
+        """Thread-safe: only the INVITE worker writes to the signaling socket."""
+        if not self.dialing:return False
+        self.cancel_requested.set();return True
+
+    def _request(self, method, expires=None, authorization=None):
+        s = self._socket()
+        self.local_host, self.local_port = s.getsockname()[:2]
+        probe = None
+        try:
+            if self.transport == "UDP":
+                probe = socket.socket(self._signal_family(), socket.SOCK_DGRAM)
+                probe.connect((self.server, self.port)); self.local_host = probe.getsockname()[0]
+        except OSError:
+            pass
+        finally:
+            if probe: probe.close()
+        uri = f"sip:{self.domain}"; branch = "z9hG4bK" + secrets.token_hex(8); tag = secrets.token_hex(6)
+        lines = [f"{method} {uri} SIP/2.0",
+            f"Via: SIP/2.0/{self.transport} {hostport(self.local_host,self.local_port)};branch={branch};rport",
+            "Max-Forwards: 70", f"From: <sip:{self.username}@{self.domain}>;tag={tag}",
+            f"To: <sip:{self.username}@{self.domain}>", f"Call-ID: {self.call_id}",
+            f"CSeq: {self.cseq} {method}",
+            f"Contact: <sip:{self.username}@{hostport(self.local_host,self.local_port)};transport={self.transport.lower()}>",
+            f"Expires: {int(expires if expires is not None else self.expires)}", "User-Agent: NexusLink",
+        ]
+        if authorization:
+            lines.append(("Proxy-Authorization: " if getattr(self, "proxy_auth", False) else "Authorization: ") + authorization)
+        lines += ["Content-Length: 0", "", ""]
+        result=self._transaction("\r\n".join(lines).encode(),time.monotonic()+self.timeout)
+        self.cseq+=1
+        return result[:4]
+
+    def register(self, expires=300):
+        self.expires = int(expires)
+        if not 0 <= self.expires <= 86400: raise ValueError("Expires 范围无效")
+        start, headers, _, status = self._request("REGISTER", self.expires)
+        if status == 200:
+            return self._registered_result(status,headers)
+        if status not in (401, 407): raise RuntimeError(f"SIP REGISTER 失败：{status} {start}")
+        header = "www-authenticate" if status == 401 else "proxy-authenticate"
+        challenge = parse_digest_challenge(headers.get(header, ""))
+        auth = digest_authorization(self.username, self.password, "REGISTER", f"sip:{self.domain}", challenge)
+        self.proxy_auth = status == 407
+        try: start, headers, _, status = self._request("REGISTER", self.expires, auth)
+        finally: self.proxy_auth = False
+        if status != 200: raise RuntimeError(f"SIP Digest 注册失败：{status} {start}")
+        return self._registered_result(status,headers)
+
+    def send_message(self,target,text):
+        """SIP MESSAGE, not a guarantee of mobile SMS delivery."""
+        from .sip_server import Message, user
+        if not self.registered:raise RuntimeError('SIP not registered')
+        if getattr(self,'dialog',None) or self.pending_incoming:raise RuntimeError('SIP call active')
+        target=str(target).strip()
+        if not target.startswith('sip:'):target=f'sip:{target}@{self.domain}'
+        if any(c.isspace() or c in '<>;' for c in target):raise ValueError('Invalid SIP target')
+        user(target)
+        body=text.encode('utf-8')
+        if not body or len(body)>16000:raise ValueError('Invalid MESSAGE length')
+        cid=secrets.token_hex(16);tag=secrets.token_hex(8);archive=self.communication_archive
+        aid=archive.begin('MESSAGE',cid,self.username,self.username,target,route=f'{self.server}:{self.port}',body=body,content_type='text/plain; charset=utf-8',direction='呼出') if archive else None
+        try:
+            for seq in (1,2):
+                hs=[('via',f'SIP/2.0/{self.transport} {hostport(self.local_host,self.local_port)};branch=z9hG4bK{secrets.token_hex(10)};rport'),('max-forwards','70'),('from',f'<sip:{self.username}@{self.domain}>;tag={tag}'),('to',f'<{target}>'),('call-id',cid),('cseq',f'{seq} MESSAGE'),('content-type','text/plain; charset=utf-8')]
+                if seq==2:hs.append((auth_name,auth))
+                result=self._transaction(Message(f'MESSAGE {target} SIP/2.0',hs,body).wire(),time.monotonic()+self.timeout)
+                status=result[3]
+                if seq==1 and status in (401,407):
+                    auth_name='proxy-authorization' if status==407 else 'authorization'
+                    challenge=parse_digest_challenge(result[1].get('proxy-authenticate' if status==407 else 'www-authenticate',''))
+                    auth=digest_authorization(self.username,self.password,'MESSAGE',target,challenge);continue
+                if archive:archive.response(aid,status)
+                return status
+        except Exception:
+            if archive:archive.finish(aid,'transaction_error',False)
+            raise
+
+    def _registered_result(self,status,headers):
+        expires=self.expires
+        try:expires=max(0,min(expires,int(headers.get('expires',expires))))
+        except (ValueError,TypeError):pass
+        self.registered=expires>0
+        self.registration_wanted=self.registered;self.retry_at=0;self.retry_delay=2
+        self.registered_until=time.monotonic()+expires
+        self.refresh_due_at=time.monotonic()+max(1,expires*.8) if self.registered else float('inf')
+        return {'status':status,'registered':self.registered}
+
+
+    def _video_allowed(self):
+        return self._signal_family()==socket.AF_INET and not (self.ice_enabled or self.secure_media or self.stun_host or self.turn_host or self.media_advertise_host or self.media_advertise_port)
+
+    def invite(self, target, local_rtp_port, timeout=30, *, video_port=None, provisional_callback=None, call_id_callback=None):
+        if self.dialing:raise RuntimeError('已有 SIP 呼叫事务')
+        self.cancel_requested.clear();self.dialing=True
+        try:return self._invite(target,local_rtp_port,timeout,video_port=video_port,provisional_callback=provisional_callback,call_id_callback=call_id_callback)
+        except OSError:
+            if self.transport!='UDP':self.close()
+            raise
+        finally:self.dialing=False
+
+    def _invite(self, target, local_rtp_port, timeout=30, *, video_port=None, provisional_callback=None, call_id_callback=None):
+        """Place an authenticated UDP SIP INVITE with a PCMU SDP offer.
+
+        Returns dialog metadata after a 200 response and ACK. Provisional
+        responses (100/180/183) can be passed to a receive-only playback callback.
+        """
+        import ipaddress
+        target=str(target).strip()
+        if not target or any(c.isspace() or c in '<>\r\n' for c in target): raise ValueError('SIP 被叫格式无效')
+        if getattr(self,'dialog',None) or self.pending_incoming: raise RuntimeError('已有 SIP 通话或待接来电')
+        if target.lower().startswith('sips:'): raise ValueError('当前尚不支持 SIPS 端到端路由；请选择 TLS 信令及 sip: 目标')
+        if not target.lower().startswith('sip:'): target=f'sip:{target}@{self.domain}'
+        if not 1 <= int(local_rtp_port) <= 65535: raise ValueError('本地 RTP 端口无效')
+        if video_port is not None and (not self._video_allowed() or not 1<=int(video_port)<=65535 or int(video_port) in (int(local_rtp_port),int(local_rtp_port)+1)):
+            raise ValueError('视频仅支持独立端口的局域网普通 RTP；不与 SRTP 或 NAT 模式混用')
+        s=self._socket(); self.local_host,self.local_port=s.getsockname()[:2]; local_ip=self.local_host
+        if local_ip in ('0.0.0.0','::',''):
+            probe=socket.socket(self._signal_family(),socket.SOCK_DGRAM)
+            try: probe.connect((self.server,self.port)); local_ip=probe.getsockname()[0]
+            finally: probe.close()
+        self.local_host=local_ip
+        try: ipaddress.ip_address(local_ip)
+        except ValueError: raise RuntimeError('无法确定本机 SIP 媒体地址')
+        call_id=secrets.token_hex(16); self.last_invite_id=call_id; local_tag=secrets.token_hex(8); cseq=1
+        if call_id_callback is not None:call_id_callback(call_id)
+        branch='z9hG4bK'+secrets.token_hex(10); uri=target
+        origin=int(time.time());local_key=None
+        if self.secure_media:
+            from .secure_media import new_key
+            local_key=new_key()
+        media_ip,media_port=self.media_address(local_ip,local_rtp_port)
+        sdp=build_audio_sdp(media_ip,media_port,self.payloads,origin=origin,secure_key=local_key,rtcp_port=self.discovered_rtcp_port,rtcp_host=self.discovered_rtcp_host)
+        if self.ice_enabled:sdp+=self.ice_agent.attributes()
+        if video_port is not None:
+            from .video import video_offer
+            sdp+=video_offer(local_ip,video_port)
+        from_header=f'<sip:{self.username}@{self.domain}>;tag={local_tag}' 
+        auth_header=None; deadline=time.monotonic()+float(timeout)
+        while True:
+            headers=[f'INVITE {uri} SIP/2.0',f'Via: SIP/2.0/{self.transport} {hostport(local_ip,self.local_port)};branch={branch};rport',
+                'Max-Forwards: 70',f'From: {from_header}',f'To: <{target}>',f'Call-ID: {call_id}',
+                f'CSeq: {cseq} INVITE',f'Contact: <sip:{self.username}@{hostport(local_ip,self.local_port)};transport={self.transport.lower()}>',
+                'Content-Type: application/sdp',f'Content-Length: {len(sdp.encode())}']
+            if auth_header: headers.append(auth_header)
+            packet=('\r\n'.join(headers)+'\r\n\r\n'+sdp).encode()
+            start,rh,body,status,peer=self._transaction(packet,deadline,invite=True,**({"provisional_callback":provisional_callback} if provisional_callback is not None else {}))
+            if status>=300:
+                # Non-2xx ACK belongs to the original INVITE transaction.
+                ack=(f'ACK {uri} SIP/2.0\r\nVia: SIP/2.0/{self.transport} {hostport(local_ip,self.local_port)};branch={branch};rport\r\n'
+                     f'Max-Forwards: 70\r\nFrom: {from_header}\r\nTo: {rh.get("to",f"<{target}>")}\r\nCall-ID: {call_id}\r\n'
+                     f'CSeq: {cseq} ACK\r\nContent-Length: 0\r\n\r\n').encode()
+                s.sendto(ack,(self.server,self.port))
+                if provisional_callback is not None:provisional_callback(status,rh,body,peer)
+            if self.cancel_requested.is_set() and status>=300:
+                raise CallCancelled('SIP 呼叫已结束（%s）'%status)
+            if status in (401,407) and auth_header is None:
+                challenge=parse_digest_challenge(rh.get('www-authenticate' if status==401 else 'proxy-authenticate',''))
+                value=digest_authorization(self.username,self.password,'INVITE',uri,challenge)
+                auth_header=('Proxy-Authorization: ' if status==407 else 'Authorization: ')+value
+                cseq+=1;branch='z9hG4bK'+secrets.token_hex(10)
+                continue
+            break
+        if status!=200: raise RuntimeError(f'SIP INVITE 失败：{status} {start}')
+        to_header=rh.get('to','')
+        m=re.search(r';tag=([^;>]+)',to_header); remote_tag=m.group(1) if m else ''
+        contact=rh.get('contact','').strip()
+        remote_target=contact[1:contact.find('>')] if '<' in contact and '>' in contact else target
+        # ACK every 2xx response before validating its SDP body.
+        ack_branch='z9hG4bK'+secrets.token_hex(10)
+        ack=(f'ACK {remote_target} SIP/2.0\r\nVia: SIP/2.0/{self.transport} {hostport(local_ip,self.local_port)};branch={ack_branch};rport\r\n'
+             f'Max-Forwards: 70\r\nFrom: {from_header}\r\nTo: {to_header}\r\nCall-ID: {call_id}\r\n'
+             f'CSeq: {cseq} ACK\r\nContent-Length: 0\r\n\r\n').encode()
+        s.sendto(ack,(self.server,self.port))
+        self.dialog={'call_id':call_id,'local_tag':local_tag,'remote_tag':remote_tag,'from':from_header,
+            'to':to_header,'target':remote_target,'cseq':cseq,'local_ip':local_ip,'media':None,'state':'confirmed','peer':peer,'ack_packet':ack,'invite_packet':packet,'rtp_port':int(local_rtp_port),'advertised_media_ip':media_ip,'advertised_media_port':media_port,'advertised_rtcp_port':self.discovered_rtcp_port,'advertised_rtcp_host':self.discovered_rtcp_host,'sdp_template':sdp,'video':None,'sdp_origin':origin,'sdp_version':1,'local_held':False,'media_direction':'sendrecv','remote_seq':-1,'hold_acks':{}}
+        if provisional_callback is not None:provisional_callback(status,rh,body,peer)
+        if self.cancel_requested.is_set():
+            # A 2xx racing with CANCEL still establishes a dialog: ACK then BYE.
+            self.hangup(timeout=5)
+            raise CallCancelled('SIP 呼叫取消（对端已应答，已挂断）',answered=True)
+        try:
+            media=parse_sdp_audio(body,self.payloads,secure=self.secure_media)
+            if self.secure_media:
+                if media['remote_key']==local_key:raise ValueError('SRTP 对端密钥重复')
+                media['local_key']=local_key
+            from .video import media_layout,parse_video
+            _,sections=media_layout(body)
+            expected=2 if video_port is not None else 1
+            if len(sections)!=expected or sections[0][0][0]!='audio':raise ValueError('SIP 应答媒体数量或顺序与邀约不一致')
+            if video_port is not None:
+                if sections[1][0][0]!='video':raise ValueError('SIP 视频应答顺序异常')
+                video=parse_video(body)
+                if int(sections[1][0][1]) and video is None:raise ValueError('对端视频编码或加密模式不受支持')
+                self.dialog['video']=video
+            if self.ice_enabled:
+                self.ice_agent.set_remote(body,media);self.ice_agent.wait_ready()
+            self.dialog['media']=media
+        except Exception:
+            try: self.hangup(timeout=2)
+            except Exception: self.dialog=None
+            raise
+        return dict(self.dialog)
+
+    def _trusted_peer(self, peer):
+        # Only accept requests from the configured registrar/proxy endpoint.
+        if self.transport != "UDP":
+            return bool(self.sock and peer == self.sock.address)
+        if not hasattr(self, '_registrar_ips'):
+            self._registrar_ips = {x[4][0] for x in socket.getaddrinfo(self.server, self.port, self._signal_family(), socket.SOCK_DGRAM)}
+        return peer[0] in self._registrar_ips and peer[1] == self.port
+
+    def _incoming_response(self, request, peer, code, reason, tag, body=b''):
+        from .sip_server import Message
+        headers = [(k,v) for k,v in request.headers if k in ('via','from','call-id','cseq','record-route')]
+        to = request.get('to')
+        if tag and not re.search(r';tag=', to, re.I): to += ';tag='+tag
+        headers.append(('to',to))
+        if body:
+            headers.extend([('contact',f'<sip:{self.username}@{hostport(self.local_host,self.local_port)};transport={self.transport.lower()}>'),('content-type','application/sdp')])
+        packet = Message(f'SIP/2.0 {code} {reason}',headers,body).wire()
+        self.sock.sendto(packet,peer)
+        return packet
+
+    def _incoming_key(self, request, peer):
+        from .sip_server import tag, branch
+        return (peer,request.get('call-id'),request.get('cseq').split()[0],tag(request.get('from')),branch(request))
+
+    def _finish_invite(self, code, reason, body=b''):
+        p = self.pending_incoming
+        if not p: raise RuntimeError('没有等待接听的 SIP 来电')
+        packet = self._incoming_response(p['request'],p['peer'],code,reason,p['tag'],body)
+        if len(self.incoming_finals)>=128:self.incoming_finals.pop(next(iter(self.incoming_finals)))
+        self.incoming_finals[p['key']] = (time.monotonic()+64,packet)
+        self.pending_incoming = None
+        return packet
+
+    def _handle_incoming_request(self, data, peer):
+        from .sip_server import parse, tag, uri, user
+        if not self._trusted_peer(peer): return None
+        try:
+            req = parse(data); method, target, version = req.start.split()
+            seq, seq_method = req.get('cseq').split()
+            if version != 'SIP/2.0' or not seq.isdigit() or seq_method != method: return None
+            key = self._incoming_key(req,peer)
+        except (ValueError, IndexError): return None
+        p = self.pending_incoming
+        if method=='MESSAGE':
+            try:valid=user(target)==self.username;sender=user(req.get('from'))
+            except ValueError:valid=False
+            if not valid:
+                self._incoming_response(req,peer,403,'Forbidden','');return None
+            now=time.monotonic();self.message_finals={k:v for k,v in self.message_finals.items() if v[0]>now}
+            if key in self.message_finals:
+                self.sock.sendto(self.message_finals[key][1],peer);return None
+            if len(self.message_finals)>=1024:
+                self._incoming_response(req,peer,503,'Service Unavailable','');return None
+            archive=self.communication_archive
+            if archive is None:
+                self._incoming_response(req,peer,501,'Not Implemented','');return None
+            try:
+                aid=archive.begin('MESSAGE',req.get('call-id'),self.username,sender,self.username,peer=str(peer[0]),route=f'{self.server}:{self.port}',body=req.body,content_type=req.get('content-type'),sequence=req.get('cseq'),direction='呼入')
+                archive.response(aid,200)
+            except Exception:
+                self._incoming_response(req,peer,500,'Archive Unavailable','');return None
+            packet=self._incoming_response(req,peer,200,'OK','');self.message_finals[key]=(now+64,packet)
+            return {'event':'message','archive_id':aid}
+        if method=='INVITE':
+            cached=self.incoming_finals.get(key)
+            if cached and cached[0]>time.monotonic():
+                self.sock.sendto(cached[1],peer);return None
+            if p and key==p['key']:
+                self.sock.sendto(p['ringing'],peer);return None
+            d=getattr(self,'dialog',None)
+            if d and req.get('call-id')==d['call_id']:
+                return self._handle_reinvite(req,peer,key,int(seq),d)
+            if p or d:
+                self._incoming_response(req,peer,486,'Busy Here',secrets.token_hex(8));return None
+            try:
+                if user(target)!=self.username:raise ValueError('被叫不匹配')
+                if tag(req.get('to')) or not tag(req.get('from')):raise ValueError('对话标识无效')
+                caller=uri(req.get('from'));contact=uri(req.get('contact'))
+                if req.get('content-type').split(';')[0].strip().lower()!='application/sdp':raise ValueError('仅支持 SDP 来电')
+                media=parse_sdp_audio(req.body.decode('utf-8'),self.payloads,secure=self.secure_media)
+                if self.ice_enabled:
+                    from .ice import audio_ice
+                    audio_ice(req.body.decode('utf-8'))
+                    if not media['rtcp_port']:raise ValueError('ICE requires separate RTCP')
+                from .video import parse_video
+                offered_video=parse_video(req.body.decode('utf-8')) if self._video_allowed() else None
+                if self.secure_media:
+                    from .secure_media import new_key
+                    media['local_key']=new_key()
+                # Answer exactly one codec; the media engine follows that choice.
+                media['negotiated_payloads']=(media['payload_type'],)
+                import ipaddress
+                addr=ipaddress.ip_address(media['host'])
+                if addr.is_unspecified or addr.is_multicast or not 1<=media['port']<=65535 or media['protocol']!=('RTP/SAVP' if self.secure_media else 'RTP/AVP'):raise ValueError('不支持的媒体协商')
+            except (ValueError,UnicodeError):
+                self._incoming_response(req,peer,488,'Not Acceptable Here',secrets.token_hex(8));return None
+            local_tag=secrets.token_hex(8)
+            ringing=self._incoming_response(req,peer,180,'Ringing',local_tag)
+            self.pending_incoming={'key':key,'request':req,'peer':peer,'tag':local_tag,'caller':caller,'contact':contact,'media':media,'video':offered_video,'ringing':ringing,'deadline':time.monotonic()+45}
+            return {'event':'incoming','caller':caller,'video':offered_video,'media':{k:v for k,v in media.items() if k not in ('remote_key','local_key')}}
+        if method=='CANCEL':
+            if p and key==p['key']:
+                self._incoming_response(req,peer,200,'OK',p['tag']);self._finish_invite(487,'Request Terminated')
+                return {'event':'cancelled'}
+            self._incoming_response(req,peer,481,'Call/Transaction Does Not Exist',secrets.token_hex(8));return None
+        if method=='ACK':
+            d=getattr(self,'dialog',None)
+            if d and d.get('incoming') and req.get('call-id')==d['call_id'] and peer==d['peer'] and tag(req.get('from'))==d['remote_tag'] and tag(req.get('to'))==d['local_tag'] and int(seq)==d['invite_seq']:
+                d['await_ack']=False
+            if d and d.get('reinvite_ack')==int(seq) and req.get('call-id')==d['call_id'] and peer==d['peer'] and tag(req.get('from'))==d['remote_tag'] and tag(req.get('to'))==d['local_tag']:
+                d.pop('reinvite_ack',None)
+            return None
+        if method=='OPTIONS':self._incoming_response(req,peer,200,'OK',secrets.token_hex(8))
+        return None
+
+    def _hold_media(self, body, d):
+        # Direction-only re-negotiation: never silently move a running RTP socket
+        # or change its codec. Those require a separate media restart transaction.
+        media=parse_sdp_audio(body,(d['media']['payload_type'],),allow_direction=True,secure=self.secure_media)
+        if self.secure_media and media['remote_key']!=d['media']['remote_key']:raise ValueError('保持/恢复暂不支持重新协商 SRTP 密钥')
+        if (media['host'],media['port'],media['rtcp_port'],media.get('rtcp_host',media['host']))!=(d['media']['host'],d['media']['port'],d['media']['rtcp_port'],d['media'].get('rtcp_host',d['media']['host'])):
+            raise ValueError('保持/恢复不支持更换媒体地址或端口')
+        if self.ice_enabled:
+            from .ice import audio_ice
+            if audio_ice(body)!=self.ice_agent.remote_credentials:raise ValueError('ICE restart or candidate change unsupported')
+        return media
+
+    def _handle_reinvite(self, req, peer, key, seq, d):
+        from .sip_server import tag
+        if peer!=d['peer'] or tag(req.get('from'))!=d['remote_tag'] or tag(req.get('to'))!=d['local_tag']:
+            self._incoming_response(req,peer,481,'Dialog Does Not Exist','');return None
+        if d.get('await_ack') or d.get('reinvite_ack') is not None or d.get('ice_restart_pending'):
+            self._incoming_response(req,peer,491,'Request Pending','');return None
+        if d.get('video'):
+            self._incoming_response(req,peer,488,'Video Renegotiation Unsupported','');return None
+        if seq<=d.get('remote_seq',-1):
+            self._incoming_response(req,peer,500,'CSeq Out Of Order','');return None
+        d['remote_seq']=seq
+        ice_restart=False
+        try:
+            if req.get('content-type').split(';')[0].strip().lower()!='application/sdp':raise ValueError('SDP required')
+            offer_body=req.body.decode('utf-8')
+            offer=parse_sdp_audio(offer_body,(d['media']['payload_type'],),allow_direction=True,secure=self.secure_media)
+            if self.secure_media and offer['remote_key']!=d['media']['remote_key']:raise ValueError('ICE restart 暂不支持同时轮换 SRTP 密钥')
+            if self.ice_enabled:
+                from .ice import audio_ice
+                remote_ice=audio_ice(offer_body)
+                current=self.ice_agent.remote_credentials
+                if current is None:raise ValueError('ICE 当前状态不可用')
+                if remote_ice[:2]!=current[:2]:
+                    if d.get('local_held') or d.get('hold_uncertain') or offer['direction']!='sendrecv':
+                        raise ValueError('ICE restart 不能与保持/单向媒体协商同时进行')
+                    self.ice_agent.restart_remote(offer_body,offer)
+                    ice_restart=True
+                elif remote_ice!=current:
+                    raise ValueError('ICE 候选变化必须同时更新 ufrag 和 password')
+            else:
+                offer=self._hold_media(offer_body,d)
+            # Incoming sendonly can supply hold music; never enable the microphone
+            # in response to a peer's recvonly offer.
+            direction='inactive'
+            if not d.get('local_held') and not d.get('hold_uncertain'):
+                if offer['direction']=='sendrecv':direction='sendrecv'
+                elif offer['direction']=='sendonly':direction='recvonly'
+            d['sdp_version']+=1
+            if ice_restart:
+                if self.secure_media:offer['local_key']=d['media'].get('local_key')
+                d['advertised_media_ip'],d['advertised_media_port']=self.ice_agent.mappings[0]
+                d['advertised_rtcp_host'],d['advertised_rtcp_port']=self.ice_agent.mappings[1]
+            from .video import answer_layout
+            answer=build_audio_sdp(d.get('advertised_media_ip',d['local_ip']),d.get('advertised_media_port',d['rtp_port']),(d['media']['payload_type'],),direction,d['sdp_origin'],d['sdp_version'],secure_key=d['media'].get('local_key'),rtcp_port=d.get('advertised_rtcp_port'),rtcp_host=d.get('advertised_rtcp_host'))
+            if self.ice_enabled:answer+=self.ice_agent.attributes()
+            answer=answer_layout(answer,req.body.decode('utf-8')).encode()
+        except (ValueError,UnicodeError,KeyError,RuntimeError,OSError,TimeoutError) as exc:
+            if self.ice_enabled and self.ice_agent and not self.ice_agent.enabled:
+                d['hold_uncertain']=True;d['media_direction']='inactive';d['ice_restart_error']=str(exc)
+            self._incoming_response(req,peer,488,'Not Acceptable Here','');return None
+        d['media_direction']='inactive' if ice_restart else direction;d['sdp_template']=offer_body
+        if ice_restart:
+            d['media']=offer;d['ice_restart_pending']=True;d['ice_generation']=self.ice_agent.generation;d.pop('ice_restart_error',None)
+        packet=self._incoming_response(req,peer,200,'OK','',answer)
+        if len(self.incoming_finals)>=128:self.incoming_finals.pop(next(iter(self.incoming_finals)))
+        self.incoming_finals[key]=(time.monotonic()+64,packet)
+        d['reinvite_ack']=seq;d['reinvite_deadline']=time.monotonic()+32;d['reinvite_next']=time.monotonic()+.5;d['reinvite_interval']=.5;d['reinvite_answer']=packet
+        if ice_restart:
+            def finish_ice_restart():
+                try:
+                    self.ice_agent.wait_ready();d['media_direction']='sendrecv'
+                except Exception as exc:
+                    d['ice_restart_error']=str(exc);d['hold_uncertain']=True;d['media_direction']='inactive'
+                finally:d['ice_restart_pending']=False
+            threading.Thread(target=finish_ice_restart,daemon=True,name='NexusICE-Reinvite').start()
+        return {'event':'media_direction','direction':direction}
+
+    def restart_ice(self, timeout=8):
+        """Perform a SIP re-INVITE ICE restart without downgrading media.
+
+        A failed or ambiguous restart leaves the media path closed and marks the
+        dialog uncertain; the caller must hang up rather than resume old RTP.
+        """
+        from .sip_server import Message, tag
+        d=getattr(self,'dialog',None)
+        if not self.ice_enabled or not self.ice_agent:raise RuntimeError('当前 SIP 账户未启用 ICE')
+        if not d or d.get('state')!='confirmed':raise RuntimeError('当前没有已建立的 SIP 通话')
+        if not self.sock:raise RuntimeError('SIP 信令连接已关闭')
+        if d.get('video'):raise ValueError('当前视频通话不支持 ICE restart')
+        if d.get('local_held') or d.get('hold_uncertain') or d.get('media_direction')!='sendrecv':raise RuntimeError('请先恢复为正常双向通话再重启 ICE')
+        if d.get('await_ack') or d.get('reinvite_ack') is not None or d.get('ice_restart_pending'):raise RuntimeError('上一项 SIP/ICE 协商尚未完成')
+        old_media=d['media'];old_key=old_media.get('remote_key')
+        d['ice_restart_pending']=True;d.pop('ice_restart_error',None)
+        try:
+            attributes=self.ice_agent.restart_local()
+            d['advertised_media_ip'],d['advertised_media_port']=self.ice_agent.mappings[0]
+            d['advertised_rtcp_host'],d['advertised_rtcp_port']=self.ice_agent.mappings[1]
+            d['cseq']+=1;seq=d['cseq'];d['sdp_version']+=1
+            body=build_audio_sdp(d['advertised_media_ip'],d['advertised_media_port'],(old_media['payload_type'],),'sendrecv',d['sdp_origin'],d['sdp_version'],secure_key=old_media.get('local_key'),rtcp_port=d['advertised_rtcp_port'],rtcp_host=d['advertised_rtcp_host'])+attributes
+            branch='z9hG4bK'+secrets.token_hex(10);auth_header=None;deadline=time.monotonic()+float(timeout)
+            while True:
+                via=f'SIP/2.0/{self.transport} {hostport(d["local_ip"],self.local_port)};branch={branch};rport'
+                headers=[('via',via),('max-forwards','70'),('from',d['from']),('to',d['to']),('call-id',d['call_id']),('cseq',f'{seq} INVITE'),('contact',f"<sip:{self.username}@{hostport(d['local_ip'],self.local_port)};transport={self.transport.lower()}>"),('content-type','application/sdp')]
+                if auth_header:headers.append(('authorization' if not auth_header.startswith('Proxy-Authorization:') else 'proxy-authorization',auth_header.split(':',1)[1].strip()))
+                packet=Message(f"INVITE {d['target']} SIP/2.0",headers,body.encode()).wire()
+                start,rh,response,status,peer=self._transaction(packet,deadline,invite=True,cancelable=False)
+                if status>=300:
+                    ack=Message(f"ACK {d['target']} SIP/2.0",[('via',via),('max-forwards','70'),('from',d['from']),('to',rh.get('to',d['to'])),('call-id',d['call_id']),('cseq',f'{seq} ACK')]).wire()
+                    self.sock.sendto(ack,(self.server,self.port))
+                    if len(d['hold_acks'])>=16:d['hold_acks'].pop(next(iter(d['hold_acks'])))
+                    d['hold_acks'][f'{seq} INVITE']=(packet,ack,status)
+                if status in (401,407) and auth_header is None:
+                    challenge=parse_digest_challenge(rh.get('www-authenticate' if status==401 else 'proxy-authenticate',''))
+                    auth_header=('Proxy-Authorization: ' if status==407 else 'Authorization: ')+digest_authorization(self.username,self.password,'INVITE',d['target'],challenge)
+                    seq+=1;d['cseq']=seq;branch='z9hG4bK'+secrets.token_hex(10);continue
+                if status!=200:raise RuntimeError(f'ICE restart 被拒绝：{status} {start}')
+                to_header=rh.get('to',d['to'])
+                if tag(to_header)!=d['remote_tag']:raise ValueError('ICE restart 应答对话标识不匹配')
+                ack_via=f'SIP/2.0/{self.transport} {hostport(d["local_ip"],self.local_port)};branch=z9hG4bK{secrets.token_hex(10)};rport'
+                ack=Message(f"ACK {d['target']} SIP/2.0",[('via',ack_via),('max-forwards','70'),('from',d['from']),('to',to_header),('call-id',d['call_id']),('cseq',f'{seq} ACK')]).wire()
+                self.sock.sendto(ack,(self.server,self.port))
+                if len(d['hold_acks'])>=16:d['hold_acks'].pop(next(iter(d['hold_acks'])))
+                d['hold_acks'][f'{seq} INVITE']=(packet,ack,status)
+                break
+            media=parse_sdp_audio(response,(old_media['payload_type'],),secure=self.secure_media)
+            if self.secure_media:
+                if media['remote_key']!=old_key:raise ValueError('ICE restart 不允许隐式更换 SRTP 密钥')
+                media['local_key']=old_media['local_key']
+            self.ice_agent.set_remote(response,media);self.ice_agent.wait_ready()
+            d['media']=media;d['sdp_template']=body;d['media_direction']='sendrecv';d['hold_uncertain']=False;d['ice_generation']=self.ice_agent.generation
+            return {'generation':self.ice_agent.generation,'media':media}
+        except Exception as exc:
+            d['ice_restart_error']=str(exc);d['hold_uncertain']=True;d['media_direction']='inactive'
+            raise HoldUncertain('ICE restart 未能确认，媒体已关闭，请结束通话') from exc
+        finally:
+            d['ice_restart_pending']=False
+
+    def set_hold(self, held, timeout=5, *, music=False):
+        """Change media direction in the established dialog, not a new call."""
+        from .sip_server import parse, tag, Message
+        d=getattr(self,'dialog',None)
+        if not d or d.get('state')!='confirmed':raise RuntimeError('当前没有已建立的 SIP 通话')
+        if d.get('await_ack') or d.get('reinvite_ack') is not None or d.get('ice_restart_pending'):raise RuntimeError('等待上一项 SIP 应答确认')
+        if d.get('video'):raise ValueError('视频通话暂不支持保持及恢复，请先挂断')
+        if d.get('hold_uncertain'):raise HoldUncertain('保持状态未确认，请结束通话')
+        held=bool(held); direction=('sendonly' if music else 'inactive') if held else 'sendrecv'
+        if held==d.get('local_held',False):return d['media_direction']
+        d['cseq']+=1;seq=d['cseq'];d['sdp_version']+=1
+        via=f"SIP/2.0/{self.transport} {hostport(d['local_ip'],self.local_port)};branch=z9hG4bK{secrets.token_hex(10)};rport"
+        headers=[('via',via),('max-forwards','70'),('from',d['from']),('to',d['to']),('call-id',d['call_id']),('cseq',f'{seq} INVITE'),('contact',f"<sip:{self.username}@{hostport(d['local_ip'],self.local_port)};transport={self.transport.lower()}>"),('content-type','application/sdp')]
+        body=build_audio_sdp(d.get('advertised_media_ip',d['local_ip']),d.get('advertised_media_port',d['rtp_port']),(d['media']['payload_type'],),direction,d['sdp_origin'],d['sdp_version'],secure_key=d['media'].get('local_key'),rtcp_port=d.get('advertised_rtcp_port'),rtcp_host=d.get('advertised_rtcp_host'))
+        from .video import answer_layout
+        if self.ice_enabled:body+=self.ice_agent.attributes()
+        body=answer_layout(body,d.get('sdp_template') or body).encode()
+        packet=Message(f"INVITE {d['target']} SIP/2.0",headers,body).wire()
+        try:
+            start,h,body,status,peer=self._transaction(packet,time.monotonic()+float(timeout),invite=True,cancelable=False)
+            ack_headers=[(k,v) for k,v in headers if k not in ('contact','content-type','cseq','to','via')]
+            ack_headers.extend([('via',via if status>=300 else via.split(';branch=')[0]+';branch=z9hG4bK'+secrets.token_hex(10)+';rport'),('to',h.get('to',d['to'])),('cseq',f'{seq} ACK')])
+            ack=Message(f"ACK {d['target']} SIP/2.0",ack_headers).wire();self.sock.sendto(ack,(self.server,self.port))
+            if len(d['hold_acks'])>=16:d['hold_acks'].pop(next(iter(d['hold_acks'])))
+            d['hold_acks'][f'{seq} INVITE']=(packet,ack,status)
+            if status>=300:raise RuntimeError(f'保持/恢复被拒绝：{status} {start}')
+            if status!=200 or tag(h.get('to',''))!=d['remote_tag']:raise ValueError('保持应答对话不匹配')
+            answer=self._hold_media(body,d)
+            if held and answer['direction'] not in (('recvonly','inactive') if music else ('inactive',)):raise ValueError('对端未接受保持方向')
+            d['local_held']=held
+            d['media_direction']='sendonly' if held and music and answer['direction']=='recvonly' else 'sendrecv' if not held and answer['direction']=='sendrecv' else 'recvonly' if not held and answer['direction']=='sendonly' else 'inactive'
+            return d['media_direction']
+        except (OSError,ValueError,TimeoutError) as exc:
+            d['hold_uncertain']=True;d['media_direction']='inactive';raise HoldUncertain('保持/恢复结果未确认，请结束通话') from exc
+
+    def _poll_packet(self):
+        import select
+        if self.transport != "UDP":
+            try:return self.sock.poll()
+            except (OSError, ValueError):
+                self.registered=False;self.close();raise
+        if not select.select([self.sock],[],[],0)[0]:return None
+        return self.sock.recvfrom(65535)
+
+    def poll_incoming(self):
+        """Nonblocking idle/ringing receive; caller serializes access with other transactions."""
+        import select
+        if not self.registered or not self.sock:return None
+        now=time.monotonic()
+        self.incoming_finals={k:v for k,v in self.incoming_finals.items() if v[0]>now}
+        if self.pending_incoming and now>=self.pending_incoming['deadline']:
+            self._finish_invite(480,'Temporarily Unavailable');return {'event':'timeout'}
+        packet=self._poll_packet()
+        if not packet:return None
+        data,peer=packet
+        return self._handle_incoming_request(data,peer)
+
+    def reject_incoming(self):
+        self._finish_invite(486,'Busy Here')
+
+    def answer_incoming(self, local_rtp_port, *, video_port=None):
+        from .sip_server import tag
+        p=self.pending_incoming
+        if not p:raise RuntimeError('来电已结束')
+        if not 1<=int(local_rtp_port)<=65535:raise ValueError('本地 RTP 端口无效')
+        req=p['request'];local_ip,self.local_port=self.sock.getsockname()[:2]
+        if local_ip in ('0.0.0.0','::'):
+            with socket.socket(self._signal_family(),socket.SOCK_DGRAM) as probe:
+                probe.connect(p['peer']);local_ip=probe.getsockname()[0]
+        self.local_host=local_ip
+        origin=int(time.time());media_ip,media_port=self.media_address(local_ip,local_rtp_port)
+        sdp=build_audio_sdp(media_ip,media_port,p['media']['negotiated_payloads'],origin=origin,secure_key=p['media'].get('local_key'),rtcp_port=self.discovered_rtcp_port,rtcp_host=self.discovered_rtcp_host)
+        from .video import answer_layout
+        video=None
+        if video_port is not None:
+            if not p.get('video') or not self._video_allowed() or int(video_port) in (int(local_rtp_port),int(local_rtp_port)+1):raise ValueError('对端未提供可用局域网 JPEG 视频或端口冲突')
+            video={**p['video'],'local_host':local_ip,'local_port':int(video_port)}
+        template=req.body.decode('utf-8')
+        if self.ice_enabled:sdp+=self.ice_agent.attributes()
+        sdp=answer_layout(sdp,template,video).encode()
+        packet=self._finish_invite(200,'OK',sdp)
+        self.dialog={'call_id':req.get('call-id'),'local_tag':p['tag'],'remote_tag':tag(req.get('from')),'from':req.get('to')+';tag='+p['tag'],'to':req.get('from'),'target':p['contact'],'cseq':0,'local_ip':local_ip,'media':p['media'],'state':'confirmed','peer':p['peer'],'incoming':True,'await_ack':True,'invite_seq':int(req.get('cseq').split()[0]),'ack_deadline':time.monotonic()+32,'next_200':time.monotonic()+.5,'interval':.5,'answer_packet':packet,'rtp_port':int(local_rtp_port),'advertised_media_ip':media_ip,'advertised_media_port':media_port,'advertised_rtcp_port':self.discovered_rtcp_port,'advertised_rtcp_host':self.discovered_rtcp_host,'sdp_template':template,'video':p.get('video') if video else None,'sdp_origin':origin,'sdp_version':1,'local_held':False,'media_direction':'sendrecv','remote_seq':int(req.get('cseq').split()[0]),'hold_acks':{}}
+        if self.ice_enabled:self.ice_agent.wait_ready()
+        return dict(self.dialog)
+
+    def poll_remote_bye(self):
+        """Nonblocking receive for a confirmed outgoing UDP dialog.
+
+        Called only while no other SIP transaction owns the socket.
+        """
+        import select
+        d=getattr(self,'dialog',None)
+        if not d or not self.sock:return False
+        if d.get('await_ack'):
+            now=time.monotonic()
+            if now>=d['ack_deadline']:
+                self.dialog=None;return True
+            if self.transport=="UDP" and now>=d['next_200']:
+                self.sock.sendto(d['answer_packet'],d['peer']);d['interval']=min(4,d['interval']*2);d['next_200']=now+d['interval']
+        if d.get('reinvite_ack') is not None:
+            now=time.monotonic()
+            if now>=d['reinvite_deadline']:
+                d['hold_uncertain']=True;d['media_direction']='inactive';d.pop('reinvite_ack',None)
+            elif self.transport=='UDP' and now>=d['reinvite_next']:
+                self.sock.sendto(d['reinvite_answer'],d['peer']);d['reinvite_interval']=min(4,d['reinvite_interval']*2);d['reinvite_next']=now+d['reinvite_interval']
+        packet=self._poll_packet()
+        if not packet:return False
+        data,peer=packet
+        start,h,_,status=parse_sip_message(data)
+        if status is not None:
+            from .sip_server import parse
+            cached=d.get('hold_acks',{}).get(h.get('cseq'))
+            if cached and status==cached[2] and self._match_response(data,peer,parse(cached[0])) and h.get('to')==d['to']:
+                self.sock.sendto(cached[1],peer);return False
+            if d.get('ack_packet') and status==200 and self._match_response(data,peer,parse(d['invite_packet'])) and h.get('to')==d['to']:
+                self.sock.sendto(d['ack_packet'],peer)
+            return False
+        if not start.startswith('BYE '):
+            self._handle_incoming_request(data,peer);return False
+        if peer!=d.get('peer') or h.get('call-id')!=d['call_id']:return False
+        def tag(value):
+            match=re.search(r';tag=([^;>\s]+)',value)
+            return match.group(1) if match else ''
+        if not d.get('remote_tag') or tag(h.get('from',''))!=d['remote_tag'] or tag(h.get('to',''))!=d['local_tag']:return False
+        if not re.fullmatch(r'[0-9]+ BYE',h.get('cseq','')) or not h.get('via'):return False
+        from .sip_server import parse
+        try:request=parse(data)
+        except ValueError:return False
+        self._incoming_response(request,peer,200,'OK','');self.dialog=None
+        return True
+
+    def send_dtmf(self, digit, timeout=5):
+        """Send one in-dialog SIP INFO digit. 202 means queued, not modem delivery."""
+        from .sip_server import Message, tag
+        d=getattr(self,'dialog',None)
+        if not d or d.get('state')!='confirmed' or d.get('await_ack') or d.get('local_held') or d.get('media_direction','sendrecv')!='sendrecv' or d.get('hold_uncertain'):
+            raise RuntimeError('No active SIP audio dialog')
+        if not isinstance(digit,str) or len(digit)!=1 or digit not in '0123456789*#':raise ValueError('Invalid DTMF digit')
+        d['cseq']+=1
+        headers=[('via',f"SIP/2.0/{self.transport} {hostport(d['local_ip'],self.local_port)};branch=z9hG4bK{secrets.token_hex(10)};rport"),('max-forwards','70'),('from',d['from']),('to',d['to']),('call-id',d['call_id']),('cseq',f"{d['cseq']} INFO"),('content-type','application/dtmf-relay')]
+        packet=Message(f"INFO {d['target']} SIP/2.0",headers,f'Signal={digit}\r\nDuration=160\r\n'.encode()).wire()
+        start,h,body,status,_=self._transaction(packet,time.monotonic()+float(timeout))
+        if status not in (200,202) or tag(h.get('to',''))!=tag(d['to']):raise RuntimeError(f'SIP INFO rejected: {status}')
+        return {'status':status,'queued':status==202}
+
+    def hangup(self, timeout=5):
+        """Send BYE for an established outgoing dialog and await final response."""
+        if not getattr(self,'dialog',None) or self.dialog.get('state')!='confirmed':
+            raise RuntimeError('当前没有已建立的 SIP 通话')
+        d=self.dialog; s=self._socket(); cseq=int(d['cseq'])+1; branch='z9hG4bK'+secrets.token_hex(10)
+        packet=(f"BYE {d['target']} SIP/2.0\r\nVia: SIP/2.0/{self.transport} {hostport(d['local_ip'],self.local_port)};branch={branch};rport\r\n"
+            f"Max-Forwards: 70\r\nFrom: {d['from']}\r\nTo: {d['to']}\r\nCall-ID: {d['call_id']}\r\n"
+            f"CSeq: {cseq} BYE\r\nContent-Length: 0\r\n\r\n").encode()
+        start,headers,body,status,_=self._transaction(packet,time.monotonic()+float(timeout))
+        if status not in (200,481): raise RuntimeError(f'SIP BYE 失败：{status} {start}')
+        d['state']='terminated'; self.dialog=None
+        return {'status':status,'state':'terminated'}
+
+    def unregister(self):
+        self.registration_wanted=False
+        result = self.register(expires=0); self.registered = False; return result
+
+    def registration_due(self, now=None):
+        """Only retry a previously successful registration, never a call."""
+        now=time.monotonic() if now is None else now
+        if not self.registration_wanted or self.dialing or self.pending_incoming or getattr(self,'dialog',None):return False
+        return now >= (self.refresh_due_at if self.registered and now<self.registered_until else self.retry_at)
+
+    def maintain_registration(self):
+        """Called by the single signaling owner, while idle."""
+        if not self.registration_due():return None
+        try:
+            if not self.registered or time.monotonic()>=self.registered_until:
+                self.close()
+                # Re-resolve registrar after a network change.
+                self.__dict__.pop('_registrar_ips',None)
+            result=self.register(self.expires)
+            if not result['registered']:raise RuntimeError('注册已失效')
+            return result
+        except Exception:
+            self.close();self.registration_wanted=True
+            self.retry_at=time.monotonic()+self.retry_delay
+            self.retry_delay=min(60,self.retry_delay*2)
+            raise
+
+    def close(self):
+        if self.sock:
+            try: self.sock.close()
+            finally: self.sock = None
+        if self.ice_agent:
+            try:self.ice_agent.close()
+            finally:self.ice_agent=None
+        self.registered=False
+        self.__dict__.pop("_registrar_ips",None)
+        self.pending_incoming=None
+
+
+def rtp_packet(payload: bytes, sequence: int, timestamp: int, ssrc: int, marker=False, payload_type=0):
+    validate_payloads((payload_type,))
+    return struct.pack("!BBHII", 0x80, (0x80 if marker else 0) | payload_type, sequence & 0xffff,
+                       timestamp & 0xffffffff, ssrc & 0xffffffff) + payload
+
+
+def parse_rtp(packet: bytes, allowed_payloads=(0,), *, event_payload=None):
+    if len(packet) < 12: raise ValueError("RTP 包长度不足")
+    b0, b1, seq, ts, ssrc = struct.unpack("!BBHII", packet[:12])
+    if b0 >> 6 != 2: raise ValueError("RTP 版本不是 2")
+    offset = 12 + 4 * (b0 & 0x0f)
+    if len(packet) < offset: raise ValueError("RTP CSRC 列表不完整")
+    if b0 & 0x10:
+        if len(packet) < offset + 4: raise ValueError("RTP 扩展头不完整")
+        words = struct.unpack("!H", packet[offset+2:offset+4])[0]; offset += 4 + words * 4
+    if len(packet) < offset: raise ValueError("RTP 扩展长度无效")
+    pt=b1 & 0x7f
+    if pt not in validate_payloads(allowed_payloads) and pt!=event_payload: raise ValueError('RTP payload type 未协商')
+    end=len(packet)
+    if b0 & 0x20:
+        padding=packet[-1]
+        if not 1<=padding<=end-offset:raise ValueError('RTP padding 无效')
+        end-=padding
+    if end<=offset:raise ValueError('RTP 音频为空')
+    return {"sequence": seq, "timestamp": ts, "ssrc": ssrc, "marker": bool(b1 & 0x80), "payload_type":pt,"payload": packet[offset:end]}
+
+
+def linear_to_mulaw(sample: int) -> int:
+    sample = max(-32635, min(32635, int(sample))); sign = 0x80 if sample < 0 else 0
+    sample = abs(sample) + 0x84; exponent = 7; mask = 0x4000
+    while exponent > 0 and not sample & mask: exponent -= 1; mask >>= 1
+    mantissa = (sample >> (exponent + 3)) & 0x0f
+    return (~(sign | (exponent << 4) | mantissa)) & 0xff
+
+
+def mulaw_to_linear(value: int) -> int:
+    value = (~value) & 0xff; sign = value & 0x80; exponent = (value >> 4) & 7; mantissa = value & 0x0f
+    sample = ((mantissa << 3) + 0x84) << exponent; sample -= 0x84
+    return -sample if sign else sample
+
+
+def linear_to_alaw(sample: int) -> int:
+    sample=max(-32768,min(32767,int(sample))) >> 3
+    mask=0xd5 if sample>=0 else 0x55
+    if sample<0:sample=-sample-1
+    segment=max(0,sample.bit_length()-5)
+    if segment>=8:return 0x7f ^ mask
+    quant=(sample>>1)&15 if segment<2 else (sample>>segment)&15
+    return ((segment<<4)|quant)^mask
+
+
+def alaw_to_linear(value: int) -> int:
+    value=(value ^ 0x55)&255
+    segment=(value>>4)&7
+    magnitude=(value&15)<<4
+    magnitude+=8 if segment==0 else 0x108
+    if segment>1:magnitude <<= segment-1
+    return magnitude if value&0x80 else -magnitude
+
+
+class RtpEndpoint:
+    """UDP RTP/SRTP endpoint for the negotiated audio codec; audio I/O is caller-owned."""
+    def __init__(self, remote_host, remote_port, local_port=0, sock=None, payload_type=0, allowed_payloads=None, *, secure_keys=None):
+        self.payload_type=payload_type;self.allowed_payloads=validate_payloads((payload_type,) if allowed_payloads is None else allowed_payloads)
+        if payload_type not in self.allowed_payloads:raise ValueError("发送编码未协商")
+        self.codec=None;self.sample_rate=8000;self.clock_rate=8000
+        if any(pt in HD_PAYLOADS for pt in self.allowed_payloads):
+            if self.allowed_payloads!=(payload_type,):raise ValueError('高清编码不支持通话中混合切换')
+            from .hd_codecs import Codec,CLOCKS,SAMPLE_RATE
+            self.codec=Codec(payload_type);self.sample_rate=SAMPLE_RATE;self.clock_rate=CLOCKS[payload_type]
+        self.secure=None
+        if secure_keys is not None:
+            from .secure_media import Pair
+            try:self.secure=Pair(*secure_keys)
+            except Exception:
+                if self.codec:self.codec.close()
+                raise
+        self.event_payload=None
+        self.remote = (remote_host, int(remote_port)); self.sock = sock or socket.socket(socket.AF_INET6 if ":" in remote_host else socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            if not self.sock.getsockname()[1]:self.sock.bind(("::" if ":" in remote_host else "", int(local_port)))
+            elif local_port and self.sock.getsockname()[1]!=int(local_port):raise ValueError("预留 RTP 端口不匹配")
+            self.sock.settimeout(.2)
+            if hasattr(self.sock,"prepare_peer"):self.sock.prepare_peer(self.remote)
+        except Exception:
+            self.sock.close()
+            if self.codec:self.codec.close()
+            if self.secure:self.secure.close()
+            raise
+        self.sequence = secrets.randbelow(65536); self.timestamp = secrets.randbelow(2**32)
+        self.ssrc = secrets.randbelow(2**32); self.closed = False
+        from .rtcp import Quality
+        self.quality=Quality(self.ssrc,clock_rate=self.clock_rate)
+
+    @property
+    def local_port(self): return self.sock.getsockname()[1]
+
+    def send_pcm16(self, pcm: bytes):
+        if len(pcm) % 2: raise ValueError("PCM16 数据长度必须为偶数")
+        import array, sys
+        samples = array.array("h"); samples.frombytes(pcm)
+        if sys.byteorder != "little": samples.byteswap()
+        encode=linear_to_mulaw if self.payload_type==0 else linear_to_alaw
+        payload = self.codec.encode(pcm) if self.codec else bytes(encode(x) for x in samples)
+        packet=rtp_packet(payload,self.sequence,self.timestamp,self.ssrc,payload_type=self.payload_type)
+        stamp=self.timestamp
+        # Consume sequence even when network send fails; never reuse an SRTP IV.
+        self.sequence=(self.sequence+1)&0xffff;self.timestamp=(self.timestamp+len(samples)*self.clock_rate//self.sample_rate)&0xffffffff
+        if self.secure:packet=self.secure.protect(packet)
+        self.sock.sendto(packet,self.remote)
+        self.quality.on_send(stamp,len(payload))
+        return len(payload)
+
+    def receive_packet(self):
+        packet, peer = self.sock.recvfrom(65535)
+        if self.remote[1] and peer_endpoint(peer) != self.remote:raise ValueError("RTP 来源与协商地址不符")
+        if self.secure:packet=self.secure.unprotect(packet)
+        parsed = parse_rtp(packet,self.allowed_payloads,event_payload=self.event_payload)
+        limit=1275*6+64 if self.payload_type==111 else 1600
+        if len(parsed['payload'])>limit:raise ValueError('RTP 音频包超过支持长度')
+        self.quality.on_receive(parsed)
+        return parsed
+
+    def decode_packet(self,parsed):
+        if self.event_payload is not None and parsed['payload_type']==self.event_payload:raise ValueError('DTMF is not audio')
+        if self.codec:return self.codec.decode(parsed['payload'])
+        import array, sys
+        decode=mulaw_to_linear if parsed["payload_type"]==0 else alaw_to_linear
+        samples = array.array("h", (decode(x) for x in parsed["payload"]))
+        if sys.byteorder != "little": samples.byteswap()
+        return samples.tobytes()
+
+    def receive_pcm16(self):
+        parsed=self.receive_packet()
+        return self.decode_packet(parsed),parsed
+
+    def close(self):
+        if not self.closed:
+            self.closed = True; self.sock.close()
+            if self.codec:self.codec.close()
+            if self.secure:self.secure.close()
+
+
+class RtpMediaSession:
+    """Bidirectional RTP/SRTP audio bridge between sounddevice and a remote RTP peer.
+
+    Requires a negotiated remote RTP host/port and two Windows audio endpoints.
+    This class does not perform SIP INVITE/SDP negotiation itself.
+    """
+    def __init__(self, remote_host, remote_port, input_device, output_device, sound_backend=None, local_port=0, payload_type=0, allowed_payloads=None, rtcp_port=None, *, secure_keys=None, echo_reduction=False, reservation=None, rtcp_host=None):
+        import queue, threading
+        if sound_backend is None:
+            import sounddevice as sound_backend
+        self.backend=sound_backend; self.reserved_rtcp=None
+        rtp_sock=None
+        if reservation is not None:rtp_sock,self.reserved_rtcp=reservation.take()
+        try:self.rtp=RtpEndpoint(remote_host,remote_port,local_port,sock=rtp_sock,payload_type=payload_type,allowed_payloads=allowed_payloads,secure_keys=secure_keys)
+        except BaseException:
+            if rtp_sock:rtp_sock.close()
+            if self.reserved_rtcp:self.reserved_rtcp.close();self.reserved_rtcp=None
+            raise
+        self.sample_rate=self.rtp.sample_rate;self.frame_samples=self.sample_rate//50;self.frame_bytes=self.frame_samples*2
+        self.echo=None;self.echo_frames=0;self.echo_bypassed=0;self.echo_error='';self.echo_seq=0;self.echo_reference=queue.Queue(maxsize=3)
+        if echo_reduction:
+            from .echo_control import EchoCanceller
+            try:self.echo=EchoCanceller(self.sample_rate)
+            except Exception:
+                self.rtp.close()
+                if self.reserved_rtcp:self.reserved_rtcp.close();self.reserved_rtcp=None
+                raise
+        self.rtcp=None;self.rtcp_error='';self.remote_rtcp_host=rtcp_host or self.rtp.remote[0];self.remote_rtcp_port=rtcp_port if rtcp_port is not None else (remote_port+1 if 0<remote_port<65535 else 0)
+        self.input_device=input_device; self.output_device=output_device; self.rx=queue.Queue(maxsize=20); self.playback_remainder=b''
+        self.tx=queue.Queue(maxsize=20)
+        self.stop_event=threading.Event(); self.rx_thread=None; self.tx_thread=None; self.input_stream=None; self.output_stream=None
+        self.dropped_rx=0; self.dropped_tx=0; self.last_error=None
+        self.mic_muted=False; self.speaker_muted=False; self.media_lock=threading.RLock(); self.tx_lock=threading.Lock(); self.gain=1.0; self.pcm_sink=None; self.media_paused=False;self.media_direction="sendrecv";self.hold_music=b"";self.music_pos=0;self.tx_epoch=0;self.bridge_mode=False;self.bridge_owner=None;self.event_sink=None
+
+    def start(self, *, headless=False):
+        import queue
+        def capture(indata,frames,timing,status):
+            epoch=self.tx_epoch
+            if self.stop_event.is_set() or self.media_direction!="sendrecv" or self.bridge_mode: return
+            reference=None
+            if self.echo:
+                while True:
+                    try:reference=self.echo_reference.get_nowait()
+                    except queue.Empty:break
+                if reference and (reference[0]!=epoch or time.monotonic()-reference[2]>.08 or status):reference=None
+            try:
+                with self.tx_lock:
+                    if not self.bridge_mode:self.tx.put_nowait((epoch,bytes(indata) if not self.mic_muted else bytes(len(indata)),reference))
+            except queue.Full: self.dropped_tx += 1
+        def playback(outdata,frames,timing,status):
+            needed=frames*2
+            if self.bridge_mode or self.media_direction not in ("sendrecv","recvonly"):outdata[:]=bytes(needed);return
+            data=self.playback_remainder; self.playback_remainder=b''
+            while len(data)<needed:
+                try:
+                    if self.bridge_mode:outdata[:]=bytes(needed);return
+                    data+=self.rx.get_nowait()
+                except queue.Empty:break
+            self.playback_remainder=data[needed:]
+            data=data[:needed]
+            if self.speaker_muted:data=bytes(needed)
+            elif self.gain!=1.0:
+                import array
+                samples=array.array('h');samples.frombytes(data[:len(data)//2*2]);data=array.array('h',(max(-32768,min(32767,int(x*self.gain))) for x in samples)).tobytes()
+            outdata[:]=bytes(needed) if self.bridge_mode else data[:needed].ljust(needed,b"\x00")
+            if self.echo:
+                self.echo_seq+=1
+                if not status:
+                    ref=(self.tx_epoch,self.echo_seq,time.monotonic(),bytes(outdata))
+                    try:self.echo_reference.put_nowait(ref)
+                    except queue.Full:
+                        try:self.echo_reference.get_nowait();self.echo_reference.put_nowait(ref)
+                        except (queue.Empty,queue.Full):pass
+        self._capture=capture;self._playback=playback
+        try:
+            if not headless:
+                self.output_stream=self.backend.RawOutputStream(device=self.output_device,samplerate=self.sample_rate,channels=1,dtype="int16",blocksize=self.frame_samples,callback=playback)
+                self.input_stream=self.backend.RawInputStream(device=self.input_device,samplerate=self.sample_rate,channels=1,dtype="int16",blocksize=self.frame_samples,callback=capture)
+                self.output_stream.start(); self.input_stream.start()
+        except Exception:
+            self.stop_event.set()
+            for stream in (self.input_stream,self.output_stream):
+                if stream:
+                    try: stream.stop()
+                    except Exception: pass
+                    try: stream.close()
+                    except Exception: pass
+            self.rtp.close()
+            if self.reserved_rtcp:self.reserved_rtcp.close();self.reserved_rtcp=None
+            if self.echo:self.echo.close()
+            raise
+        import threading
+        def transmit_loop():
+            next_music=time.monotonic()
+            while not self.stop_event.is_set() or not self.tx.empty():
+                if self.media_direction=='sendonly':
+                    if self.stop_event.is_set():break
+                    try:
+                        with self.tx_lock:
+                            if self.media_direction=='sendonly' and self.hold_music and not self.bridge_mode:
+                                frame=self.hold_music[self.music_pos:self.music_pos+self.frame_bytes]
+                                if len(frame)<self.frame_bytes:frame+=self.hold_music[:self.frame_bytes-len(frame)]
+                                self.music_pos=(self.music_pos+self.frame_bytes)%len(self.hold_music)
+                                self.rtp.send_pcm16(frame);self._record_pcm('uplink',frame)
+                    except Exception as exc:self.last_error=str(exc);self.dropped_tx+=1
+                    next_music=max(time.monotonic(),next_music+.02)
+                    self.stop_event.wait(max(.001,next_music-time.monotonic()));continue
+                next_music=time.monotonic()
+                try: epoch,pcm,reference=self.tx.get(timeout=.02)
+                except queue.Empty: continue
+                try:
+                    with self.tx_lock:
+                        if self.stop_event.is_set() or self.media_direction!="sendrecv" or epoch!=self.tx_epoch or (self.bridge_mode and (not self.bridge_owner or not self.bridge_owner.valid() or getattr(self.bridge_owner,'held',False))):continue
+                        sent=bytes(len(pcm)) if self.mic_muted else pcm
+                        if self.echo and not self.bridge_mode:
+                            if not self.mic_muted and reference and reference[0]==epoch and len(pcm)==self.frame_bytes and len(reference[3])==len(pcm):
+                                try:
+                                    sent=self.echo.process(reference[3],pcm,reference[1]);self.echo_frames+=1
+                                except Exception as exc:
+                                    self.echo_error=str(exc);self.echo.reset();self.echo_bypassed+=1
+                            else:
+                                if self.echo.last_seq is not None:self.echo.reset()
+                                self.echo_bypassed+=1
+                        self.rtp.send_pcm16(sent)
+                        self._record_pcm('uplink',sent)
+                except Exception as exc:
+                    self.last_error=str(exc); self.dropped_tx += 1
+        self.tx_thread=threading.Thread(target=transmit_loop,daemon=True); self.tx_thread.start()
+        from .rtp_buffer import ReorderBuffer
+        self.jitter=ReorderBuffer(gap_factory=(lambda _:b'') if self.rtp.codec else bytes);self.rtp.sock.settimeout(.02)
+        def receive_loop():
+            while not self.stop_event.is_set():
+                try:
+                    meta=self.rtp.receive_packet()
+                    # An opt-in cellular early bridge is strictly network-to-extension.
+                    owner=self.bridge_owner
+                    if owner and (getattr(owner,'early',False) or getattr(owner,'held',False)):continue
+                    if self.rtp.event_payload is not None and meta['payload_type']==self.rtp.event_payload:
+                        # Consume the shared sequence number without decoding event bytes as PCM.
+                        if self.media_direction in ('sendrecv','recvonly'):self.jitter.push(None,meta)
+                    else:
+                        pcm=meta['payload'] if self.rtp.codec else self.rtp.decode_packet(meta)
+                        if self.media_direction in ('sendrecv','recvonly'):self.jitter.push(pcm,meta)
+                except socket.timeout:pass
+                except OSError:
+                    if self.stop_event.is_set():break
+                    time.sleep(.02)
+                except Exception as exc:
+                    self.last_error=str(exc);time.sleep(.01)
+                for pcm in self.jitter.drain(self.event_sink):
+                    if self.media_direction not in ("sendrecv","recvonly"):continue
+                    if self.rtp.codec:
+                        try:pcm=self.rtp.codec.decode(pcm) if pcm else bytes(self.frame_bytes)
+                        except (ValueError,RuntimeError) as exc:self.last_error=str(exc);continue
+                    if (headless or self.bridge_mode) and (not self.bridge_owner or not self.bridge_owner.valid()):continue
+                    if getattr(self.bridge_owner,'early',False) or getattr(self.bridge_owner,'held',False):continue
+                    self._record_pcm('downlink',pcm)
+                    try:self.rx.put_nowait(pcm)
+                    except queue.Full:
+                        self.dropped_rx += 1
+                        try:self.rx.get_nowait(); self.rx.put_nowait(pcm)
+                        except (queue.Empty,queue.Full):pass
+        self.rx_thread=threading.Thread(target=receive_loop,daemon=True); self.rx_thread.start()
+        if self.remote_rtcp_port and self.rtp.local_port<65535:
+            from .rtcp import RtcpSession
+            try:self.rtcp=RtcpSession(self.rtp.quality,self.rtp.local_port+1,(self.remote_rtcp_host,self.remote_rtcp_port),secure=self.rtp.secure,sock=self.reserved_rtcp);self.reserved_rtcp=None
+            except OSError as exc:self.rtcp_error='RTCP 端口不可用：'+str(exc)
+        else:self.rtcp_error='对端未协商独立 RTCP 端口'
+        return self.rtp.local_port
+
+    def bridge_attach(self,owner):
+        with self.media_lock,self.tx_lock:
+            if self.bridge_mode or self.stop_event.is_set() or self.media_direction!='sendrecv' or not self.tx_thread or not self.rx_thread:raise RuntimeError('SIP PCM unavailable for bridge')
+            self.bridge_mode=True;self.bridge_owner=owner;self.tx_epoch+=1
+            self._clear_bridge_queues()
+    def _clear_bridge_queues(self):
+        import queue
+        for q in (self.tx,self.rx):
+            while True:
+                try:q.get_nowait()
+                except queue.Empty:break
+        self.playback_remainder=b''
+    def bridge_detach(self,owner):
+        with self.tx_lock:
+            if self.bridge_owner is owner:
+                self.bridge_owner=None;self.tx_epoch+=1;self._clear_bridge_queues()
+    def quality_snapshot(self):
+        return {**self.rtp.quality.snapshot(),'rtcp_active':bool(self.rtcp),'rtcp_error':self.rtcp_error or (self.rtcp.error if self.rtcp else ''),'dropped_rx':self.dropped_rx,'dropped_tx':self.dropped_tx,'echo_enabled':bool(self.echo),'echo_frames':self.echo_frames,'echo_bypassed':self.echo_bypassed,'echo_error':self.echo_error}
+
+    def _record_pcm(self,direction,pcm):
+        sink=self.pcm_sink
+        if sink:
+            try:sink(direction,pcm)
+            except Exception as exc:self.last_error='录音提交失败：'+str(exc)
+
+    def set_hold_music(self,pcm):
+        if not isinstance(pcm,bytes) or len(pcm)%2 or not 320<=len(pcm)<=8000*2*300:raise ValueError('保持音乐 PCM 无效')
+        if self.sample_rate==16000:
+            from .hd_codecs import upsample_music
+            pcm=upsample_music(pcm)
+        with self.tx_lock:self.hold_music=pcm;self.music_pos=0
+
+    def set_media_paused(self, paused):
+        self.set_media_direction('inactive' if paused else 'sendrecv')
+
+    def set_media_direction(self,direction):
+        """Only sendrecv can transmit the microphone; sendonly plays hold audio."""
+        import queue
+        if direction not in ('sendrecv','sendonly','recvonly','inactive'):raise ValueError('无效媒体方向')
+        with self.tx_lock:
+            if self.media_direction==direction:return
+            self.media_direction=direction;self.media_paused=direction=='inactive';self.music_pos=0;self.tx_epoch+=1
+            for q in (self.tx,self.rx):
+                while True:
+                    try:q.get_nowait()
+                    except queue.Empty:break
+            self.playback_remainder=b''
+            if hasattr(self,'jitter'):
+                from .rtp_buffer import ReorderBuffer
+                self.jitter=ReorderBuffer(gap_factory=(lambda _:b'') if self.rtp.codec else bytes)
+
+    def set_microphone_mute(self, muted):
+        import queue
+        with self.tx_lock:
+            self.mic_muted=bool(muted);self.tx_epoch+=1
+            while True:
+                try:self.tx.get_nowait()
+                except queue.Empty:break
+
+    def set_speaker_mute(self, muted):
+        self.speaker_muted=bool(muted)
+
+    def set_volume(self, percent):
+        if not 0<=percent<=100:raise ValueError('音量必须为 0–100')
+        self.gain=percent/100
+
+    def switch_device(self, direction, device):
+        """Change one running stream; keep old stream if new stream cannot start."""
+        if direction not in ('input','output'):raise ValueError('音频方向无效')
+        if not isinstance(device,int) or device<0:raise ValueError('请选择实际音频设备')
+        with self.media_lock:
+            if self.stop_event.is_set() or self.bridge_mode:raise RuntimeError('通话媒体已停止或正在桥接')
+            old=getattr(self,direction+'_stream')
+            if old is None:raise RuntimeError('通话媒体尚未启动')
+            if device==getattr(self,direction+'_device'):return
+            factory=self.backend.RawInputStream if direction=='input' else self.backend.RawOutputStream
+            callback=self._capture if direction=='input' else self._playback
+            new=factory(device=device,samplerate=self.sample_rate,channels=1,dtype='int16',blocksize=self.frame_samples,callback=callback)
+            try:
+                old.stop()
+                new.start()
+            except Exception:
+                try:new.close()
+                finally:old.start()
+                raise
+            setattr(self,direction+'_stream',new);setattr(self,direction+'_device',device)
+            with self.tx_lock:
+                self.tx_epoch+=1
+                if self.echo:self.echo.reset()
+            old.close()
+
+    def switch_pair(self, input_device, output_device):
+        """Switch both directions with a silent transition; fail closed on rollback failure."""
+        with self.media_lock:
+            previous=(self.input_device,self.output_device)
+            direction=self.media_direction
+            self.set_media_direction('inactive')
+            try:
+                self.switch_device('input',input_device)
+                self.switch_device('output',output_device)
+            except Exception:
+                try:
+                    self.switch_device('input',previous[0]);self.switch_device('output',previous[1])
+                except Exception:
+                    self._close();raise RuntimeError('音频恢复失败，媒体已停止')
+                self.set_media_direction(direction)
+                raise
+            self.set_media_direction(direction)
+
+    def close(self):
+        with self.media_lock:self._close()
+
+    def _close(self):
+        self.stop_event.set()
+        if self.rtcp:self.rtcp.close();self.rtcp=None
+        if self.reserved_rtcp:self.reserved_rtcp.close();self.reserved_rtcp=None
+        for stream in (self.input_stream,self.output_stream):
+            if stream:
+                try:stream.stop()
+                except Exception:pass
+                try:stream.close()
+                except Exception:pass
+        if self.tx_thread:self.tx_thread.join(timeout=3)
+        self.rtp.sock.close()
+        if self.rx_thread:self.rx_thread.join(timeout=2)
+        if any(t and t.is_alive() for t in (self.tx_thread,self.rx_thread)):
+            raise RuntimeError('RTP 音频线程未能正常退出')
+        if self.echo:self.echo.close()
+        self.rtp.close()

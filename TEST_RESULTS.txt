@@ -1,0 +1,13 @@
+test_udp_bridge_with_pcm_recording (test_android_bridge.BridgeIntegration.test_udp_bridge_with_pcm_recording) ... ok
+test_tcp (test_client.Integration.test_tcp) ... ok
+test_tls (test_client.Integration.test_tls) ... ok
+test_udp (test_client.Integration.test_udp) ... ok
+
+----------------------------------------------------------------------
+Ran 4 tests in 6.886s
+
+OK
+
+VoiceLevels: 9 assertions passed (javac + java)
+Android XML parse OK
+Android SDK / Gradle build, emulator, device: NOT RUN. New Android UI/overlay classes not type-checked against SDK.

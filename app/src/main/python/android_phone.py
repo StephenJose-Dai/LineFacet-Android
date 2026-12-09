@@ -1,0 +1,80 @@
+"""Android adapter. Existing Linefacet SIP client is unchanged; Android PCM via Java."""
+import json, queue, threading, time
+from client import Phone, History
+
+class Stream:
+    def __init__(self, capture, factory, **kw):
+        self.capture, self.factory = capture, factory
+        self.callback, self.rate, self.frames = kw['callback'], kw['samplerate'], kw['blocksize']
+        self.done = threading.Event(); self.thread = None; self.device = None; self.error = None
+    def start(self):
+        self.device = self.factory(self.capture, self.rate, self.frames * 2)
+        self.device.start()
+        self.thread = threading.Thread(target=self.run, daemon=True); self.thread.start()
+    def run(self):
+        try:
+            while not self.done.is_set():
+                if self.capture:
+                    data = self.device.read(self.frames * 2)
+                    pcm = bytes((v & 255 for v in data))
+                    if not pcm:
+                        if not self.done.is_set(): self.error = "麦克风读取失败"
+                        break
+                    self.callback(pcm.ljust(self.frames * 2, b'\0'), self.frames, None, None)
+                else:
+                    pcm = bytearray(self.frames * 2)
+                    self.callback(pcm, self.frames, None, None)
+                    self.device.write(bytes(pcm))
+        except Exception as exc:
+            if not self.done.is_set(): self.error = str(exc); self.done.set()
+    def stop(self):
+        self.done.set()
+        if self.device: self.device.stop()
+        if self.thread: self.thread.join(2)
+    def close(self):
+        self.stop()
+        if self.device: self.device.close(); self.device = None
+
+class AndroidBackend:
+    def __init__(self, factory): self.factory = factory
+    def RawInputStream(self, **kw): return Stream(True, self.factory, **kw)
+    def RawOutputStream(self, **kw): return Stream(False, self.factory, **kw)
+
+class Bridge:
+    def __init__(self, root, factory=None):
+        if factory is None:
+            from java import jclass
+            factory = jclass('club.daishenghui.linefacet.PcmDevice')
+        self.history = History(root); self.events = queue.Queue()
+        self.phone = Phone(self.history, self.events, AndroidBackend(factory)); self.phone.start()
+        self.state = {'state':'offline','detail':'未注册','peer':'','timer':0,'logs':[], 'calls':[], 'messages':[],'quality':{}}
+        self.refresh = True; self.last_refresh = 0
+    def submit(self, command, arguments='[]'):
+        args = json.loads(arguments)
+        if command not in {'connect','disconnect','dial','answer','hangup','message','dtmf','mute','hold','volume','speaker'}: raise ValueError('未知操作')
+        self.phone.submit(command,*args)
+    def snapshot(self):
+        while True:
+            try: kind,args=self.events.get_nowait()
+            except queue.Empty:break
+            if kind=='state': self.state.update(state=args[0],detail=args[1]); self.refresh=True
+            elif kind in ('peer','timer','detail','quality'): self.state[kind]=args[0]
+            elif kind=='refresh':self.refresh=True
+            elif kind in ('log','error'):
+                self.state['logs']=(self.state['logs']+[str(args[0])])[-120:]
+                if kind=='error':self.state['detail']=str(args[0])
+        if self.refresh or time.monotonic()-self.last_refresh>2:
+            self.state['calls']=self.history.rows('call')[:100]
+            self.state['messages']=self.history.rows('message')[:100]
+            self.refresh=False; self.last_refresh=time.monotonic()
+        if self.state['state']=='active' and self.phone.media:
+            self.state['held']=bool(self.phone.client.dialog.get('local_held',False)) if self.phone.client and self.phone.client.dialog else False
+            self.state['muted']=self.phone.media.mic_muted
+            for stream in (self.phone.media.input_stream,self.phone.media.output_stream):
+                if stream and getattr(stream,'error',None): self.state['detail']='音频设备错误：'+stream.error
+        else:
+            self.state['timer']=0;self.state['held']=False;self.state['muted']=False
+        return json.dumps(self.state,ensure_ascii=False,default=str)
+    def shutdown(self):
+        self.phone.submit('shutdown');self.phone.join(12)
+        if not self.phone.is_alive():self.history.db.close()
