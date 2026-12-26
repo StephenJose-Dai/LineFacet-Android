@@ -1,9 +1,12 @@
-Python: Ran 12 tests, OK
-  4 existing SIP tests (UDP / TCP / TLS / Android bridge)
-  7 recording-file tests (mix, clipping, gap alignment, hold, pause, empty call, recovery after process kill)
-  1 two-extension call test (manual start/stop/restart, automatic recording, rejected call), simulated PCM device
+V26.12.2603
+Python: Ran 16 tests, OK (4 SIP / bridge, 8 recording, 3 release packaging and version rules, 1 star chart)
 VoiceLevels: 9 assertions passed
 PasswordCipher: 13 assertions passed
-Java type-check: passed against Android API 23 classes, with newer-API references substituted and Chaquopy stubbed.
-New tones: duration, peak level, clean ending and plucked-string pitch checked numerically; not auditioned.
-APK build, emulator, real audio output and microphone, touch interaction, file import/export, real Android Keystore and carrier SMS: NOT RUN.
+UpdateDownloader: 37 assertions passed, against local HTTP servers
+  (parallel sources, slow / tampering / 404 / 503 / dropped / no-Range sources, progress, speed, cancel, resume)
+End to end: release.py output parsed by UpdateInfo, package chosen per ABI, downloaded and verified.
+Java type-check: passed against Android API 23 classes, with newer-API references substituted and Chaquopy / BuildConfig stubbed.
+app/build.gradle: evaluated by Gradle with stand-in plugins (version code, signing, five flavors).
+Workflows: actionlint and shellcheck passed. Signing key script (Linux): run successfully.
+NOT RUN: the GitHub Actions workflow, a real APK build, public mirrors, the PowerShell scripts,
+  and on-device update prompts, download dialog and system installer.

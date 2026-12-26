@@ -1,15 +1,64 @@
 plugins { id 'com.android.application'; id 'com.chaquo.python' }
+
+// Version, repository and mirrors come from gradle.properties, or from -P options in GitHub Actions.
+def releaseVersion = (findProperty('appVersion') ?: '').toString().trim()
+def updateRepo = (findProperty('updateRepo') ?: '').toString().trim()
+def updateMirrors = file("$rootDir/update-mirrors.txt").readLines('UTF-8').collect { it.trim() }.findAll { it && !it.startsWith('#') }
+
+// Must match version_code() in tools/release.py and UpdateInfo.code().
+def versionCodeOf = { String v ->
+    def m = v =~ /^[Vv]?(\d{2})\.(\d{1,2})\.(\d{1,6})(?:-[A-Za-z0-9]+)?$/
+    if (!m.matches() || !((m.group(2) as int) in 1..12)) throw new GradleException("版本号格式应为 V年.月.编号，例如 V26.12.2603，当前为：$v")
+    return ((m.group(1) as int) * 12 + (m.group(2) as int)) * 1000000 + (m.group(3) as int)
+}
+if (updateRepo && !(updateRepo ==~ /[A-Za-z0-9-]+\/[A-Za-z0-9._-]+/)) throw new GradleException("updateRepo 格式应为 用户名/仓库名")
+updateMirrors.each { if (!(it ==~ /https:\/\/[A-Za-z0-9.-]+(\/[A-Za-z0-9._\/-]*)?/)) throw new GradleException("加速源地址无效：$it") }
+
+// Signing: environment variables only, so no key or password can end up in the repository.
+def keystorePath = System.getenv('RELEASE_KEYSTORE_FILE')
+def keystorePassword = System.getenv('RELEASE_KEYSTORE_PASSWORD')
+
 android {
     namespace 'club.daishenghui.linefacet'
     compileSdk 35
+    buildFeatures { buildConfig true }
     defaultConfig {
         applicationId 'club.daishenghui.linefacet'
         minSdk 24
         targetSdk 34
-        versionCode 6
-        versionName '26.12.2602-android'
-        ndk { abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86' }
+        versionCode versionCodeOf(releaseVersion)
+        versionName releaseVersion
+        buildConfigField 'String', 'UPDATE_REPO', "\"$updateRepo\""
+        buildConfigField 'String', 'UPDATE_MIRRORS', "\"${updateMirrors.join(',')}\""
     }
+    signingConfigs {
+        release {
+            if (keystorePath) {
+                storeFile file(keystorePath)
+                storePassword keystorePassword
+                keyAlias System.getenv('RELEASE_KEY_ALIAS') ?: 'linefacet'
+                keyPassword System.getenv('RELEASE_KEY_PASSWORD') ?: keystorePassword
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            shrinkResources false
+            if (keystorePath) signingConfig signingConfigs.release
+        }
+    }
+    // Chaquopy packages Python per ABI, so separate APKs are built with flavors instead of ABI splits.
+    flavorDimensions 'abi'
+    productFlavors {
+        arm64 { dimension 'abi'; ndk { abiFilters 'arm64-v8a' } }
+        armv7 { dimension 'abi'; ndk { abiFilters 'armeabi-v7a' } }
+        x64 { dimension 'abi'; ndk { abiFilters 'x86_64' } }
+        x86 { dimension 'abi'; ndk { abiFilters 'x86' } }
+        universal { dimension 'abi'; ndk { abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86' } }
+    }
+    // Lint's release gate mainly enforces Play Store policies; this app is distributed through GitHub.
+    lint { checkReleaseBuilds false }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
 chaquopy { defaultConfig { version = '3.11' } }

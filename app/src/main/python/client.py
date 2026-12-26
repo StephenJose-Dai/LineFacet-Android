@@ -48,7 +48,7 @@ class History:
     # Interface required by the original SIP MESSAGE engine.
     def begin(self,method,call_id,account,source,destination,**kw):
         return self.put('message',call_id=call_id,account=account,source=source,target=destination,direction=kw.get('direction',''),text=kw.get('body',b'').decode('utf-8',errors='replace'),state='等待应答')
-    def response(self,ident,code): self.update(ident,state=f'SIP {code} '+('已受理（非送达证明）' if 200<=code<300 else '未受理'),end=now())
+    def response(self,ident,code): self.update(ident,state=f'SIP {code} '+('已受理' if 200<=code<300 else '未受理'),end=now())
     def finish(self,ident,reason,confirmed=False): self.update(ident,state=f'{reason}（状态待核对）' if not confirmed else reason,end=now())
 
 class Recording:
@@ -294,7 +294,7 @@ class Phone(threading.Thread):
         try:
             self.require_ready();code=self.client.send_message(target,text)
             ok=200<=code<300
-            detail=f'SIP {code} '+('已受理（非送达证明）' if ok else '未受理')
+            detail=f'SIP {code} '+('已受理' if ok else '未受理')
             self.log('MESSAGE '+detail)
             if request_id:self.emit('message_result',{'request':request_id,'ok':ok,'detail':detail})
         except Exception as exc:

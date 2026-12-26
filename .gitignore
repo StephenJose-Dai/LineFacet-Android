@@ -5,3 +5,9 @@ local.properties
 .idea/
 __pycache__/
 *.pyc
+
+# 签名密钥绝不能提交
+*.keystore
+*.jks
+RELEASE_KEYSTORE_*.txt
+dist/

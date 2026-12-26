@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 400" width="800" height="400" role="img" aria-label="StephenJose-Dai/LineFacet-Android 的 Star 数：0">
+<style>text{font-family:-apple-system,"Segoe UI","Noto Sans CJK SC","Microsoft YaHei",sans-serif;fill:#57606a;font-size:13px}.t{fill:#1f2328;font-size:18px;font-weight:600}.g{stroke:#d0d7de}.b{fill:#fff;stroke:#d0d7de}@media(prefers-color-scheme:dark){text{fill:#9198a1}.t{fill:#f0f6fc}.g{stroke:#3d444d}.b{fill:#0d1117;stroke:#3d444d}}</style>
+<rect class="b" x=".5" y=".5" width="799" height="399" rx="10"/>
+<text class="t" x="64" y="36">Star 历史</text>
+<text x="772" y="36" text-anchor="end">★ 0</text>
+<line class="g" x1="64" x2="772" y1="352.0" y2="352.0"/><text x="54" y="356.0" text-anchor="end">0</text>
+<line class="g" x1="64" x2="772" y1="64.0" y2="64.0"/><text x="54" y="68.0" text-anchor="end">1</text>
+<text x="64.0" y="376" text-anchor="start">2026-12-25</text>
+<text x="772.0" y="376" text-anchor="end">2026-12-26</text>
+<polygon points="64,352 64.0,352.0 772.0,352.0 772,352" fill="#6950ef" opacity=".14"/>
+<polyline points="64.0,352.0 772.0,352.0" fill="none" stroke="#6950ef" stroke-width="3" stroke-linejoin="round"/>
+<circle cx="772.0" cy="352.0" r="4.5" fill="#6950ef"/>
+</svg>

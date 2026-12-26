@@ -12,5 +12,6 @@ if command -v gradle >/dev/null; then exe=gradle; else
     unzip -q -o .build-tools/gradle.zip -d .build-tools
   fi
 fi
-"$exe" :app:assembleDebug
-printf 'APK: app/build/outputs/apk/debug/app-debug.apk\n'
+# Unsigned unless RELEASE_KEYSTORE_FILE and RELEASE_KEYSTORE_PASSWORD are set.
+"$exe" :app:assembleRelease
+printf 'APK: app/build/outputs/apk/<arm64|armv7|x64|x86|universal>/release/\n'

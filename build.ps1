@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 # Requires JDK 17+, Android SDK Platform 35 and network access to Gradle/Maven.
 # If gradle is available use it, otherwise download the known compatible distribution.
@@ -17,6 +17,7 @@ if ($gradle) { $exe = $gradle.Source } else {
         Expand-Archive $zip $cache -Force
     }
 }
-& $exe :app:assembleDebug
+# Unsigned unless RELEASE_KEYSTORE_FILE and RELEASE_KEYSTORE_PASSWORD are set.
+& $exe :app:assembleRelease
 if ($LASTEXITCODE -ne 0) { throw "Gradle failed: $LASTEXITCODE" }
-Write-Host 'APK: app\build\outputs\apk\debug\app-debug.apk'
+Write-Host 'APK: app\build\outputs\apk\<arm64|armv7|x64|x86|universal>\release\'
