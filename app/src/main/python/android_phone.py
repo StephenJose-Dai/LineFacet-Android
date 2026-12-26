@@ -49,6 +49,9 @@ class Bridge:
         self.phone = Phone(self.history, self.events, AndroidBackend(factory)); self.phone.start()
         self.state = {'state':'offline','detail':'未注册','peer':'','timer':0,'logs':[], 'calls':[], 'messages':[],'quality':{}}
         self.refresh = True; self.last_refresh = 0
+        # Seed from persisted records so startup never re-alerts old SMS.
+        self.known_incoming = {r['id'] for r in self.history.rows('message') if r.get('direction')=='呼入'}
+        self.state['incoming_events'] = []
     def submit(self, command, arguments='[]'):
         args = json.loads(arguments)
         if command not in {'connect','disconnect','dial','answer','hangup','message','dtmf','mute','hold','volume','speaker'}: raise ValueError('未知操作')
@@ -58,14 +61,19 @@ class Bridge:
             try: kind,args=self.events.get_nowait()
             except queue.Empty:break
             if kind=='state': self.state.update(state=args[0],detail=args[1]); self.refresh=True
-            elif kind in ('peer','timer','detail','quality'): self.state[kind]=args[0]
+            elif kind in ('peer','timer','detail','quality','message_result'): self.state[kind]=args[0]
             elif kind=='refresh':self.refresh=True
             elif kind in ('log','error'):
                 self.state['logs']=(self.state['logs']+[str(args[0])])[-120:]
                 if kind=='error':self.state['detail']=str(args[0])
         if self.refresh or time.monotonic()-self.last_refresh>2:
             self.state['calls']=self.history.rows('call')[:100]
-            self.state['messages']=self.history.rows('message')[:100]
+            messages=self.history.rows('message')
+            self.state['messages']=messages[:100]
+            current={r['id'] for r in messages if r.get('direction')=='呼入'}
+            new=[r for r in reversed(messages) if r.get('direction')=='呼入' and r['id'] not in self.known_incoming]
+            if new:self.state['incoming_events']=(self.state['incoming_events']+new)[-100:]
+            self.known_incoming=current
             self.refresh=False; self.last_refresh=time.monotonic()
         if self.state['state']=='active' and self.phone.media:
             self.state['held']=bool(self.phone.client.dialog.get('local_held',False)) if self.phone.client and self.phone.client.dialog else False

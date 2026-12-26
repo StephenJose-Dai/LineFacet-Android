@@ -199,8 +199,17 @@ class Phone(threading.Thread):
             self.recording=None
         if self.call:self.history.update(self.call,state=reason,end=now(),duration=int(time.monotonic()-self.started_at) if self.started_at is not None else 0)
         self.call=None;self.started_at=None;self.emit('refresh');self.emit('peer','');self.status('ready' if self.client and self.client.registered else 'offline',reason)
-    def message(self,target,text):
-        self.require_ready();code=self.client.send_message(target,text);self.log(f'MESSAGE SIP {code}（2xx 仅代表受理）');self.emit('refresh')
+    def message(self,target,text,request_id=None):
+        try:
+            self.require_ready();code=self.client.send_message(target,text)
+            ok=200<=code<300
+            detail=f'SIP {code} '+('已受理（非送达证明）' if ok else '未受理')
+            self.log('MESSAGE '+detail)
+            if request_id:self.emit('message_result',{'request':request_id,'ok':ok,'detail':detail})
+        except Exception as exc:
+            if request_id:self.emit('message_result',{'request':request_id,'ok':False,'detail':'发送失败，状态待核对：'+str(exc)})
+            raise
+        finally:self.emit('refresh')
     def dtmf(self,digit):
         if self.state!='active':return
         r=self.client.send_dtmf(digit);self.log(f"按键 {digit} · SIP {r['status']}")

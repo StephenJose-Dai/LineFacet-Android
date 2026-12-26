@@ -4,10 +4,12 @@ test_tls (test_client.Integration.test_tls) ... ok
 test_udp (test_client.Integration.test_udp) ... ok
 
 ----------------------------------------------------------------------
-Ran 4 tests in 6.886s
+Ran 4 tests in 9.049s
 
 OK
 
-VoiceLevels: 9 assertions passed (javac + java)
-Android XML parse OK
-Android SDK / Gradle build, emulator, device: NOT RUN. New Android UI/overlay classes not type-checked against SDK.
+VoiceLevels: 9 assertions passed
+Java syntax parse: 7 files passed (no Android SDK type-check)
+XML and workflow YAML parsed. Tone UI source wiring inspected: direct selection, separate preview, toggle stop.
+Audio resources, SIP protocol and Android service unchanged from V26.12.0901.
+Android build, emulator, touch interaction, audio playback, file import and carrier SMS: NOT RUN.
