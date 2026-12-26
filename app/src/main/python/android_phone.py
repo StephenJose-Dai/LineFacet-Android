@@ -54,7 +54,7 @@ class Bridge:
         self.state['incoming_events'] = []
     def submit(self, command, arguments='[]'):
         args = json.loads(arguments)
-        if command not in {'connect','disconnect','dial','answer','hangup','message','dtmf','mute','hold','volume','speaker'}: raise ValueError('未知操作')
+        if command not in {'connect','disconnect','dial','answer','hangup','message','dtmf','mute','hold','volume','speaker','record','autorecord'}: raise ValueError('未知操作')
         self.phone.submit(command,*args)
     def snapshot(self):
         while True:
@@ -78,10 +78,11 @@ class Bridge:
         if self.state['state']=='active' and self.phone.media:
             self.state['held']=bool(self.phone.client.dialog.get('local_held',False)) if self.phone.client and self.phone.client.dialog else False
             self.state['muted']=self.phone.media.mic_muted
+            recording=self.phone.recording;self.state['recording']=bool(recording and recording.active)
             for stream in (self.phone.media.input_stream,self.phone.media.output_stream):
                 if stream and getattr(stream,'error',None): self.state['detail']='音频设备错误：'+stream.error
         else:
-            self.state['timer']=0;self.state['held']=False;self.state['muted']=False
+            self.state['timer']=0;self.state['held']=False;self.state['muted']=False;self.state['recording']=False
         return json.dumps(self.state,ensure_ascii=False,default=str)
     def shutdown(self):
         self.phone.submit('shutdown');self.phone.join(12)

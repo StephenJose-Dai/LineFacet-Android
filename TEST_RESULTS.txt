@@ -1,16 +1,9 @@
-test_udp_bridge_with_pcm_recording (test_android_bridge.BridgeIntegration.test_udp_bridge_with_pcm_recording) ... ok
-test_tcp (test_client.Integration.test_tcp) ... ok
-test_tls (test_client.Integration.test_tls) ... ok
-test_udp (test_client.Integration.test_udp) ... ok
-
-----------------------------------------------------------------------
-Ran 4 tests in 9.049s
-
-OK
-
+Python: Ran 12 tests, OK
+  4 existing SIP tests (UDP / TCP / TLS / Android bridge)
+  7 recording-file tests (mix, clipping, gap alignment, hold, pause, empty call, recovery after process kill)
+  1 two-extension call test (manual start/stop/restart, automatic recording, rejected call), simulated PCM device
 VoiceLevels: 9 assertions passed
 PasswordCipher: 13 assertions passed
-CredentialStore / AsteriskMask: 13 checks passed on a desktop JVM with a simulated Android Keystore.
 Java type-check: passed against Android API 23 classes, with newer-API references substituted and Chaquopy stubbed.
-Audio resources, SIP protocol and Android service unchanged from V26.12.0902.
-Real Android Keystore, APK build, emulator, touch interaction, audio playback, file import and carrier SMS: NOT RUN.
+New tones: duration, peak level, clean ending and plucked-string pitch checked numerically; not auditioned.
+APK build, emulator, real audio output and microphone, touch interaction, file import/export, real Android Keystore and carrier SMS: NOT RUN.

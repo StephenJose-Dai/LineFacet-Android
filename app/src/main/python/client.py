@@ -5,11 +5,14 @@ import os
 import queue
 import random
 import re
+import shutil
 import sqlite3
+import struct
 import threading
 import time
 import uuid
 import wave
+from array import array
 from pathlib import Path
 from app.sip import SipClient, RtpMediaSession, CallCancelled, HoldUncertain
 from app.sip_early_playback import EarlyPlayback
@@ -25,7 +28,11 @@ class History:
         with self.lock,self.db:
             self.db.execute('CREATE TABLE IF NOT EXISTS records(id TEXT PRIMARY KEY, kind TEXT, data TEXT)')
             for row in self.rows('call'):
-                if not row.get('end'): self.update(row['id'],end=now(),state='上次程序异常退出（状态待核对）')
+                if not row.get('end'):
+                    if row.get('recording'):
+                        try:Recording.recover(row['recording'])
+                        except OSError:pass
+                    self.update(row['id'],end=now(),state='上次程序异常退出（状态待核对）')
     def put(self,kind,**data):
         ident=uuid.uuid4().hex;data.update(id=ident,time=now())
         with self.lock,self.db: self.db.execute('INSERT INTO records VALUES(?,?,?)',(ident,kind,json.dumps(data,ensure_ascii=False)))
@@ -45,22 +52,93 @@ class History:
     def finish(self,ident,reason,confirmed=False): self.update(ident,state=f'{reason}（状态待核对）' if not confirmed else reason,end=now())
 
 class Recording:
-    """Separate actual uplink/downlink PCM timelines, not a mixed recording."""
-    def __init__(self,root,ident):
+    """Complete call recording: call.wav mixes both sides; uplink/downlink.wav keep each side.
+
+    All files share one wall-clock timeline. Gaps (hold, packet loss) become silence, so the
+    two sides stay aligned. A paused recording resumes in the same file without the pause.
+    """
+    RATE=8000
+    NAMES=('uplink','downlink','call')
+    LAG=RATE*2//5      # a side this far behind the clock is filled with silence
+    RESUME=RATE//10    # a side silent this long is realigned to the clock when it resumes
+    AHEAD=RATE//2      # a side this far ahead (burst after a stall) drops audio
+    def __init__(self,root,ident,clock=time.monotonic):
         self.path=Path(root)/'recordings'/ident;self.path.mkdir(parents=True,exist_ok=True)
-        self.lock=threading.Lock();self.files={};self.closed=False
+        self.lock=threading.Lock();self.files={};self.closed=False;self.clock=clock
+        self.base=None;self.paused_at=None;self.has_audio=False
+        self.length={'uplink':0,'downlink':0};self.fed={'uplink':0,'downlink':0};self.pending={'uplink':bytearray(),'downlink':bytearray()}
         try:
-            for direction in ('uplink','downlink'):
-                w=wave.open(str(self.path/(direction+'.wav')),'wb');self.files[direction]=w;w.setnchannels(1);w.setsampwidth(2);w.setframerate(8000)
+            for name in self.NAMES:
+                w=wave.open(str(self.path/(name+'.wav')),'wb');self.files[name]=w;w.setnchannels(1);w.setsampwidth(2);w.setframerate(self.RATE)
         except BaseException:self.close();raise
+    @property
+    def active(self):return not self.closed and self.paused_at is None
     def feed(self,direction,pcm):
         with self.lock:
-            if not self.closed:self.files[direction].writeframesraw(pcm)
-    def close(self):
+            if self.closed or self.paused_at is not None or not pcm:return
+            if self.base is None:self.base=self.clock()-len(pcm)/2/self.RATE
+            at=self._now();self.has_audio=True
+            resumed=at-self.fed[direction]>self.RESUME;self.fed[direction]=at
+            if resumed or at-self.length[direction]-len(pcm)//2>self.LAG:self._fill(direction,at-len(pcm)//2)
+            if self.length[direction]-at>self.AHEAD:return
+            self._append(direction,pcm)
+            other='downlink' if direction=='uplink' else 'uplink'
+            if at-self.length[other]>self.LAG:self._fill(other,at-self.LAG//2)
+            self._mix()
+    def pause(self,paused):
         with self.lock:
-            self.closed=True
-            for w in self.files.values():w.close()
-            self.files.clear()
+            if self.closed or paused==(self.paused_at is not None):return
+            if paused:self._align();self.paused_at=self.clock()
+            else:
+                if self.base is not None:self.base+=self.clock()-self.paused_at
+                self.paused_at=None
+    def _now(self):return int((self.clock()-self.base)*self.RATE)
+    def _append(self,direction,pcm):
+        self.files[direction].writeframesraw(pcm);self.pending[direction]+=pcm;self.length[direction]+=len(pcm)//2
+    def _fill(self,direction,until):
+        missing=until-self.length[direction]
+        while missing>0:
+            n=min(missing,self.RATE*10);self._append(direction,bytes(n*2));missing-=n
+            self._mix()
+    def _mix(self):
+        up,down=self.pending['uplink'],self.pending['downlink'];n=min(len(up),len(down))
+        if not n:return
+        a,b=bytes(up[:n]),bytes(down[:n]);del up[:n],down[:n]
+        if not any(a):out=b
+        elif not any(b):out=a
+        else:out=array('h',[max(-32768,min(32767,x+y)) for x,y in zip(array('h',a),array('h',b))]).tobytes()
+        self.files['call'].writeframesraw(out)
+    def _align(self):
+        end=max(self.length.values())
+        for direction in self.length:self._fill(direction,end)
+        self._mix()
+    def close(self):
+        """Finish the files. Returns False, leaving nothing on disk, when no audio was captured."""
+        with self.lock:
+            if self.closed:return self.has_audio
+            try:
+                if len(self.files)==3:self._align()
+            finally:
+                self.closed=True
+                for w in self.files.values():
+                    try:w.close()
+                    except Exception:pass
+                self.files.clear()
+                if not self.has_audio:shutil.rmtree(self.path,ignore_errors=True)
+            return self.has_audio
+    @staticmethod
+    def recover(path):
+        """Rewrite WAV sizes left unfinished when the process was killed during a call."""
+        for name in Recording.NAMES:
+            f=Path(path)/(name+'.wav')
+            if not f.is_file():continue
+            size=f.stat().st_size
+            if size<=44:continue
+            with open(f,'r+b') as h:
+                head=h.read(44)
+                if head[:4]!=b'RIFF' or head[36:40]!=b'data':continue
+                data=(size-44)&~1
+                h.seek(4);h.write(struct.pack('<I',36+data));h.seek(40);h.write(struct.pack('<I',data))
 
 class Phone(threading.Thread):
     def __init__(self,history,events,backend=None):
@@ -131,8 +209,20 @@ class Phone(threading.Thread):
         self.call=self.history.put('call',direction=direction,target=target,account=self.config['user'],server=self.config['host'],call_id=cid,state='呼叫中',duration=0)
         self.emit('refresh');self.emit('peer',target);self.started_at=None
         if self.config.get('record'):
-            try:self.recording=Recording(self.history.root,self.call);self.history.update(self.call,recording=str(self.recording.path))
+            try:self.start_recording()
             except Exception as e:self.log(f'录音创建失败：{e}');self.recording=None
+    def start_recording(self):
+        self.recording=Recording(self.history.root,self.call);self.history.update(self.call,recording=str(self.recording.path))
+    def record(self,on):
+        """Start, pause or resume recording of the current call; one file per call."""
+        if self.state!='active' or not self.media:raise RuntimeError('接通后才能录音')
+        if on and not self.recording:
+            self.start_recording();self.media.pcm_sink=self.recording.feed
+        elif self.recording:self.recording.pause(not on)
+        self.log('录音已开始' if on else '录音已停止')
+    def autorecord(self,on):
+        """Applies from the next call; no new registration needed."""
+        if self.config:self.config['record']=bool(on)
     def open_media(self,d,p,res):
         m=d['media'];c=self.config
         self.media=RtpMediaSession(m['host'],m['port'],c.get('input'),c.get('output'),sound_backend=self.backend,local_port=p,payload_type=m['payload_type'],allowed_payloads=m['negotiated_payloads'],rtcp_port=m.get('rtcp_port'),rtcp_host=m.get('rtcp_host'),secure_keys=(m['local_key'],m['remote_key']) if self.client.secure_media else None,reservation=res,echo_reduction=c.get('echo',False))
@@ -194,7 +284,8 @@ class Phone(threading.Thread):
             except Exception as e:self.log('媒体关闭异常：'+str(e))
             self.media=None
         if self.recording:
-            try:self.recording.close()
+            try:
+                if not self.recording.close():self.history.update(self.call,recording='')
             except Exception as e:self.log('录音关闭异常：'+str(e))
             self.recording=None
         if self.call:self.history.update(self.call,state=reason,end=now(),duration=int(time.monotonic()-self.started_at) if self.started_at is not None else 0)
