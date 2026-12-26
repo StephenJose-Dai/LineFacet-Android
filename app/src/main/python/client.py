@@ -140,9 +140,14 @@ class Recording:
                 data=(size-44)&~1
                 h.seek(4);h.write(struct.pack('<I',36+data));h.seek(40);h.write(struct.pack('<I',data))
 
+CALL_FAILURES={401:'分机认证失败',403:'服务器不允许这次呼叫',404:'号码不存在',407:'分机认证失败',408:'对方无应答',480:'对方未注册、不在线或暂时无法接听',484:'号码不完整',486:'对方正忙',488:'双方语音格式不兼容',503:'服务器或线路暂时不可用',600:'对方正忙',603:'对方已拒接',604:'号码不存在'}
+def call_failure(e):
+    m=re.search(r'INVITE 失败：(\d{3})',str(e));why=CALL_FAILURES.get(int(m[1])) if m else None
+    return f'{why}（SIP {m[1]}）' if why else str(e)
+
 class Phone(threading.Thread):
     def __init__(self,history,events,backend=None):
-        super().__init__(daemon=True);self.history=history;self.events=events;self.backend=backend;self.commands=queue.Queue();self.client=None;self.media=None;self.state='offline';self.call=None;self.recording=None;self.started_at=None;self.config={};self.stop_requested=threading.Event();self.cancel_requested=threading.Event();self.action_lock=threading.Lock();self.last_quality=0;self.last_media_error=None
+        super().__init__(daemon=True);self.history=history;self.events=events;self.backend=backend;self.commands=queue.Queue();self.client=None;self.media=None;self.state='offline';self.call=None;self.recording=None;self.started_at=None;self.config={};self.stop_requested=threading.Event();self.cancel_requested=threading.Event();self.action_lock=threading.Lock();self.last_quality=0;self.last_media_error=None;self.want_mute=False;self.want_record=None;self.network_changed=False;self.last_keepalive=0
     def emit(self,kind,*args): self.events.put((kind,args))
     def log(self,s):self.emit('log',str(s))
     def status(self,state,detail=''):
@@ -155,6 +160,12 @@ class Phone(threading.Thread):
                 self.cancel_requested.set()
                 if self.client and self.client.dialing:self.client.request_cancel()
             if name=='shutdown':self.stop_requested.set()
+        # While a call is being set up this thread is busy, so choices made now are kept for the answer.
+        if name=='mute':self.want_mute=bool(args[0])
+        if name=='record' and self.call and self.state!='active':
+            self.want_record=bool(args[0]);recording=self.recording
+            if recording:recording.pause(not self.want_record)
+            return
         self.commands.put((name,args))
     def run(self):
         while True:
@@ -180,10 +191,24 @@ class Phone(threading.Thread):
         try:
             self.client=SipClient(cfg['host'],cfg['port'],cfg['user'],cfg['password'],domain=cfg['domain'],transport=cfg['transport'],tls_ca=cfg.get('ca') or None,payloads=(0,8),timeout=5,media_advertise_host=cfg.get('media_host',''),media_advertise_port=cfg.get('media_port',0),secure_media=cfg.get('secure',False))
             self.client.communication_archive=self.history
-            result=self.client.register();self.status('ready',f"已注册 · {cfg['user']} · {cfg['transport']} · SIP {result['status']}");self.log('REGISTER 成功')
+            result=self.client.register(120);self.status('ready',f"已注册 · {cfg['user']} · {cfg['transport']} · SIP {result['status']}");self.log('REGISTER 成功')
+        except OSError as e:
+            # Network not ready or server unreachable (e.g. right after boot): keep trying. A refused account is not retried.
+            c=self.client
+            if not c:self.status('offline','注册失败');raise
+            c.close();c.registration_wanted=True;c.retry_at=time.monotonic()+2;c.retry_delay=2
+            self.status('offline','连接失败，正在自动重试');self.log(f'注册失败，将自动重试：{e}')
+            raise RuntimeError('暂时连不上服务器，正在自动重试') from e
         except Exception:
             if self.client:self.client.close();self.client=None
             self.status('offline','注册失败');raise
+    def reconnect(self):
+        """The network changed: the old socket and registered address are stale, so register again now."""
+        c=self.client
+        if not c or not c.registration_wanted:return
+        if self.call:self.network_changed=True;return
+        self.network_changed=False;c.close();c.retry_at=0;c.retry_delay=2
+        self.status('registering','网络已变化，正在重新连接');self.log('网络已变化，重新注册')
     def disconnect(self):
         if self.call:
             try:self.hangup()
@@ -206,6 +231,7 @@ class Phone(threading.Thread):
             except OSError:continue
         raise RuntimeError('没有可用的 RTP/RTCP 端口对')
     def begin_call(self,direction,target,cid=''):
+        self.want_mute=False;self.want_record=None
         self.call=self.history.put('call',direction=direction,target=target,account=self.config['user'],server=self.config['host'],call_id=cid,state='呼叫中',duration=0)
         self.emit('refresh');self.emit('peer',target);self.started_at=None
         if self.config.get('record'):
@@ -227,7 +253,10 @@ class Phone(threading.Thread):
         m=d['media'];c=self.config
         self.media=RtpMediaSession(m['host'],m['port'],c.get('input'),c.get('output'),sound_backend=self.backend,local_port=p,payload_type=m['payload_type'],allowed_payloads=m['negotiated_payloads'],rtcp_port=m.get('rtcp_port'),rtcp_host=m.get('rtcp_host'),secure_keys=(m['local_key'],m['remote_key']) if self.client.secure_media else None,reservation=res,echo_reduction=c.get('echo',False))
         if self.recording:self.media.pcm_sink=self.recording.feed
-        self.media.start();self.last_media_error=None;self.started_at=time.monotonic();self.history.update(self.call,call_id=d['call_id'],state='已接通',connected=now());self.status('active',f"已接通 · {'PCMU' if m['payload_type']==0 else 'PCMA'} · RTP {p}");self.emit('refresh')
+        self.media.set_microphone_mute(self.want_mute);self.media.start();self.last_media_error=None;self.started_at=time.monotonic();self.history.update(self.call,call_id=d['call_id'],state='已接通',connected=now());self.status('active',f"已接通 · {'PCMU' if m['payload_type']==0 else 'PCMA'} · RTP {p}");self.emit('refresh')
+        if self.want_record and not (self.recording and self.recording.active):
+            try:self.record(True)
+            except Exception as e:self.log(f'录音创建失败：{e}');self.emit('detail','录音启动失败')
     def dial(self,target):
         self.require_ready();target=target.strip()
         if not re.fullmatch(r'(?:[A-Za-z0-9_.+*#-]{1,64}|sip:[A-Za-z0-9_.+*#-]{1,64}@[A-Za-z0-9_.:\[\]-]{1,255})',target):raise ValueError('被叫号码或 SIP URI 格式错误')
@@ -246,7 +275,7 @@ class Phone(threading.Thread):
             self.open_media(d,p,res)
         except Exception as e:
             self.abort_call(e)
-            if not isinstance(e,CallCancelled):raise
+            if not isinstance(e,CallCancelled):self.log(f'呼叫失败：{e}')
         finally:
             if early:early.close()
             if res:res.close()
@@ -259,7 +288,7 @@ class Phone(threading.Thread):
         finally:
             if res:res.close()
     def abort_call(self,e):
-        reason='已取消' if isinstance(e,CallCancelled) else '失败：'+str(e)
+        reason='已取消' if isinstance(e,CallCancelled) else '呼叫失败：'+call_failure(e)
         c=self.client
         try:
             if c and c.pending_incoming:c.reject_incoming()
@@ -290,6 +319,7 @@ class Phone(threading.Thread):
             self.recording=None
         if self.call:self.history.update(self.call,state=reason,end=now(),duration=int(time.monotonic()-self.started_at) if self.started_at is not None else 0)
         self.call=None;self.started_at=None;self.emit('refresh');self.emit('peer','');self.status('ready' if self.client and self.client.registered else 'offline',reason)
+        if self.network_changed:self.commands.put(('reconnect',()))
     def message(self,target,text,request_id=None):
         try:
             self.require_ready();code=self.client.send_message(target,text)
@@ -321,9 +351,12 @@ class Phone(threading.Thread):
         if c.registration_due():
             try:
                 result=c.maintain_registration()
-                if result and self.state=='offline':self.status('ready','自动重新注册成功')
+                if result and self.state in ('offline','registering'):self.status('ready','自动重新注册成功')
             except Exception as e:self.status('offline','自动注册失败，将重试');self.log(str(e))
         if not c.registered:return
+        if c.transport=='UDP' and c.sock and time.monotonic()-self.last_keepalive>=25:
+            # RFC 5626 keep-alive: routers forget an idle UDP mapping after about 30 seconds.
+            self.last_keepalive=time.monotonic();c.sock.sendto(b'\r\n\r\n',(c.server,c.port))
         if self.media:
             if c.poll_remote_bye():self.finish('远端结束或 ACK 超时');return
             d=getattr(c,'dialog',None)

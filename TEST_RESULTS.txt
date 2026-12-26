@@ -1,5 +1,5 @@
-V26.12.2603
-Python: Ran 16 tests, OK (4 SIP / bridge, 8 recording, 3 release packaging and version rules, 1 star chart)
+26.12.262317
+Python: Ran 22 tests, OK (4 SIP / bridge, 4 keep-alive and reconnection, 2 extension-to-extension call setup, 8 recording, 3 release packaging and version rules, 1 star chart)
 VoiceLevels: 9 assertions passed
 PasswordCipher: 13 assertions passed
 UpdateDownloader: 37 assertions passed, against local HTTP servers
@@ -8,5 +8,6 @@ End to end: release.py output parsed by UpdateInfo, package chosen per ABI, down
 Java type-check: passed against Android API 23 classes, with newer-API references substituted and Chaquopy / BuildConfig stubbed.
 app/build.gradle: evaluated by Gradle with stand-in plugins (version code, signing, five flavors).
 Workflows: actionlint and shellcheck passed. Signing key script (Linux): run successfully.
-NOT RUN: the GitHub Actions workflow, a real APK build, public mirrors, the PowerShell scripts,
-  and on-device update prompts, download dialog and system installer.
+Call icons: packaged by aapt. Theme and manifest were not packaged here; see AndroidManifest.xml for the permissions added.
+NOT RUN for this version: a real APK build, public mirrors, the PowerShell scripts, and anything on a device,
+  including background operation, boot start, lock-screen calls, the call screen, proximity sensor, update prompts and system installer.

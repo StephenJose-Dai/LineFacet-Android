@@ -54,7 +54,7 @@ class Bridge:
         self.state['incoming_events'] = []
     def submit(self, command, arguments='[]'):
         args = json.loads(arguments)
-        if command not in {'connect','disconnect','dial','answer','hangup','message','dtmf','mute','hold','volume','speaker','record','autorecord'}: raise ValueError('未知操作')
+        if command not in {'connect','disconnect','dial','answer','hangup','message','dtmf','mute','hold','volume','speaker','record','autorecord','reconnect'}: raise ValueError('未知操作')
         self.phone.submit(command,*args)
     def snapshot(self):
         while True:
@@ -65,7 +65,8 @@ class Bridge:
             elif kind=='refresh':self.refresh=True
             elif kind in ('log','error'):
                 self.state['logs']=(self.state['logs']+[str(args[0])])[-120:]
-                if kind=='error':self.state['detail']=str(args[0])
+                if kind=='error':self.state['detail']=str(args[0]);self.state['error']={'id':self.state.get('error',{}).get('id',0)+1,'text':str(args[0])}
+        client=self.phone.client;self.state['retrying']=bool(client and client.registration_wanted and not client.registered)
         if self.refresh or time.monotonic()-self.last_refresh>2:
             self.state['calls']=self.history.rows('call')[:100]
             messages=self.history.rows('message')
@@ -82,7 +83,8 @@ class Bridge:
             for stream in (self.phone.media.input_stream,self.phone.media.output_stream):
                 if stream and getattr(stream,'error',None): self.state['detail']='音频设备错误：'+stream.error
         else:
-            self.state['timer']=0;self.state['held']=False;self.state['muted']=False;self.state['recording']=False
+            setup=self.state['state']=='dialing';recording=self.phone.recording
+            self.state['timer']=0;self.state['held']=False;self.state['muted']=setup and self.phone.want_mute;self.state['recording']=bool(setup and (self.phone.want_record or recording and recording.active))
         return json.dumps(self.state,ensure_ascii=False,default=str)
     def shutdown(self):
         self.phone.submit('shutdown');self.phone.join(12)

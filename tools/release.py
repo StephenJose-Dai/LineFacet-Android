@@ -21,7 +21,7 @@ VERSION=re.compile(r'[Vv]?(\d{2})\.(\d{1,2})\.(\d{1,6})(?:-[A-Za-z0-9]+)?',re.AS
 def version_code(version):
     """Must match versionCodeOf in app/build.gradle and UpdateInfo.code()."""
     m=VERSION.fullmatch(version)
-    if not m or not 1<=int(m[2])<=12:raise ValueError(f'版本号“{version}”格式不对，应为 V年.月.编号，例如 V26.12.2603')
+    if not m or not 1<=int(m[2])<=12:raise ValueError(f'版本号“{version}”格式不对，应为 年.月.编号，例如 26.12.262316')
     return (int(m[1])*12+int(m[2]))*1000000+int(m[3])
 
 def clean_notes(text):
