@@ -9,7 +9,8 @@ Ran 4 tests in 9.049s
 OK
 
 VoiceLevels: 9 assertions passed
-Java syntax parse: 7 files passed (no Android SDK type-check)
-XML and workflow YAML parsed. Tone UI source wiring inspected: direct selection, separate preview, toggle stop.
-Audio resources, SIP protocol and Android service unchanged from V26.12.0901.
-Android build, emulator, touch interaction, audio playback, file import and carrier SMS: NOT RUN.
+PasswordCipher: 13 assertions passed
+CredentialStore / AsteriskMask: 13 checks passed on a desktop JVM with a simulated Android Keystore.
+Java type-check: passed against Android API 23 classes, with newer-API references substituted and Chaquopy stubbed.
+Audio resources, SIP protocol and Android service unchanged from V26.12.0902.
+Real Android Keystore, APK build, emulator, touch interaction, audio playback, file import and carrier SMS: NOT RUN.
