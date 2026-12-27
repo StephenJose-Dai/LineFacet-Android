@@ -42,7 +42,8 @@ class AndroidBackend:
 
 class Bridge:
     def __init__(self, root, factory=None, vault=None, log=None):
-        if factory is None:
+        android = factory is None
+        if android:
             from java import jclass
             from vault import JavaVault
             factory = jclass('club.daishenghui.linefacet.PcmDevice')
@@ -50,6 +51,13 @@ class Bridge:
         self.log = log or (lambda level, text: None)
         self.history = History(root, vault); self.events = queue.Queue()
         self.phone = Phone(self.history, self.events, AndroidBackend(factory)); self.phone.start()
+        if android:
+            # H.264 video: the Java<->Python frame hand-off (MediaCodec encode/decode live in the UI).
+            try:
+                from java import jclass
+                self.phone.videolink = jclass('club.daishenghui.linefacet.VideoLink')
+            except Exception as e:
+                self.log('warn', '视频不可用：%s' % e)
         self.state = {'state':'offline','detail':'未注册','peer':'','timer':0,'calls':[], 'messages':[],'quality':{}}
         self.refresh = True; self.last_refresh = 0
         # Seed from persisted records so startup never re-alerts old SMS.
@@ -93,6 +101,13 @@ class Bridge:
             setup=self.state['state']=='dialing';recording=self.phone.recording
             self.state['timer']=0;self.state['held']=False;self.state['muted']=setup and self.phone.want_mute;self.state['recording']=bool(setup and (self.phone.want_record or recording and recording.active))
         self.state['ringback']=self.phone.ringback
+        # Video (LAN extension-to-extension only): whether it can be offered, whether it is running now,
+        # which camera is in use, and whether a ringing call offered video.
+        try:self.state['video_allowed']=self.phone.video_ready()
+        except Exception:self.state['video_allowed']=False
+        vs=self.phone.video;self.state['video']=bool(vs and not vs.stop.is_set())
+        self.state['video_offered']=bool(self.phone.incoming_video)
+        if vs and vs.error:self.state['video_error']=vs.error
         return json.dumps(self.state,ensure_ascii=False,default=str)
     def shutdown(self):
         self.phone.submit('shutdown');self.phone.join(12)

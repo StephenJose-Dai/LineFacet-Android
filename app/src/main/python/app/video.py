@@ -7,6 +7,9 @@ import ipaddress, re, secrets, socket, struct, threading, time
 MAX_FRAME = 2 * 1024 * 1024
 MAX_WIDTH, MAX_HEIGHT = 1280, 720
 PT = 26
+# Standard JPEG (Annex K) Huffman tables as emitted by libjpeg (same bytes from OpenCV
+# on desktop and from Android's YuvImage/MediaCodec), so RFC 2435 can omit them on the wire.
+STANDARD_HUFFMAN = b'\xff\xc4\x00\x1f\x00\x00\x01\x05\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b\xff\xc4\x00\xb5\x10\x00\x02\x01\x03\x03\x02\x04\x03\x05\x05\x04\x04\x00\x00\x01}\x01\x02\x03\x00\x04\x11\x05\x12!1A\x06\x13Qa\x07"q\x142\x81\x91\xa1\x08#B\xb1\xc1\x15R\xd1\xf0$3br\x82\t\n\x16\x17\x18\x19\x1a%&\'()*456789:CDEFGHIJSTUVWXYZcdefghijstuvwxyz\x83\x84\x85\x86\x87\x88\x89\x8a\x92\x93\x94\x95\x96\x97\x98\x99\x9a\xa2\xa3\xa4\xa5\xa6\xa7\xa8\xa9\xaa\xb2\xb3\xb4\xb5\xb6\xb7\xb8\xb9\xba\xc2\xc3\xc4\xc5\xc6\xc7\xc8\xc9\xca\xd2\xd3\xd4\xd5\xd6\xd7\xd8\xd9\xda\xe1\xe2\xe3\xe4\xe5\xe6\xe7\xe8\xe9\xea\xf1\xf2\xf3\xf4\xf5\xf6\xf7\xf8\xf9\xfa\xff\xc4\x00\x1f\x01\x00\x03\x01\x01\x01\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b\xff\xc4\x00\xb5\x11\x00\x02\x01\x02\x04\x04\x03\x04\x07\x05\x04\x04\x00\x01\x02w\x00\x01\x02\x03\x11\x04\x05!1\x06\x12AQ\x07aq\x13"2\x81\x08\x14B\x91\xa1\xb1\xc1\t#3R\xf0\x15br\xd1\n\x16$4\xe1%\xf1\x17\x18\x19\x1a&\'()*56789:CDEFGHIJSTUVWXYZcdefghijstuvwxyz\x82\x83\x84\x85\x86\x87\x88\x89\x8a\x92\x93\x94\x95\x96\x97\x98\x99\x9a\xa2\xa3\xa4\xa5\xa6\xa7\xa8\xa9\xaa\xb2\xb3\xb4\xb5\xb6\xb7\xb8\xb9\xba\xc2\xc3\xc4\xc5\xc6\xc7\xc8\xc9\xca\xd2\xd3\xd4\xd5\xd6\xd7\xd8\xd9\xda\xe2\xe3\xe4\xe5\xe6\xe7\xe8\xe9\xea\xf2\xf3\xf4\xf5\xf6\xf7\xf8\xf9\xfa'
 _LAN=tuple(ipaddress.IPv4Network(x) for x in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16','127.0.0.0/8'))
 
 def lan_address(host):
@@ -107,8 +110,7 @@ def encode_image(frame):
 
 
 def huffman_tables():
-    import numpy as np
-    return jpeg_parts(encode_image(np.zeros((240,320,3),dtype=np.uint8)))[3]
+    return STANDARD_HUFFMAN
 
 
 def packetize(jpeg, seq, ts, ssrc, standard_huffman):
@@ -161,11 +163,13 @@ class VideoSession:
         self.stop=threading.Event();self.threads=[];self.remote=None;self.latest=None;self.local=None;self.error='';self.capture=None;self.paused=False
     @property
     def port(self):return self.sock.getsockname()[1]
-    def start(self,peer,camera=0,source=None):
+    def start(self,peer,camera=0,source=None,encoded=False,interval=.08,sink=None):
+        """encoded: source() already returns a baseline 4:2:0 JPEG (bytes) or None/empty when no frame is
+        ready yet (Android camera path, no cv2). Otherwise source() returns a raw frame to encode with cv2."""
         if self.threads or self.stop.is_set():raise RuntimeError('视频会话已开始或关闭')
         self.remote=(str(ipaddress.IPv4Address(peer['host'])),int(peer['port']))
         if not lan_address(self.remote[0]) or not 1<=self.remote[1]<=65535:raise ValueError('非局域网或无效视频端口')
-        huffman=huffman_tables()
+        huffman=huffman_tables();step=max(1,int(90000*interval))&0xffffffff
         if source is None:
             import cv2
             self.capture=cv2.VideoCapture(int(camera))
@@ -180,12 +184,20 @@ class VideoSession:
             try:
                 while not self.stop.is_set():
                     if not self.paused:
-                        data=encode_image(source());self.local=data
-                        for packet in packetize(data,seq,ts,ssrc,huffman):
-                            if self.stop.is_set() or self.paused:break
-                            self.sock.sendto(packet,self.remote);seq=(seq+1)&65535
-                        ts=(ts+9000)&0xffffffff
-                    self.stop.wait(.1)
+                        frame=source()
+                        # A single bad or not-yet-ready frame is skipped; only real I/O errors end the session.
+                        if frame:
+                            try:data=bytes(frame) if encoded else encode_image(frame)
+                            except Exception:data=None
+                            if data:
+                                self.local=data;sent=False
+                                try:
+                                    for packet in packetize(data,seq,ts,ssrc,huffman):
+                                        if self.stop.is_set() or self.paused:break
+                                        self.sock.sendto(packet,self.remote);seq=(seq+1)&65535;sent=True
+                                except (ValueError,RuntimeError):pass  # malformed frame: drop, keep going
+                                if sent:ts=(ts+step)&0xffffffff
+                    self.stop.wait(interval)
             except Exception as exc:
                 if not self.stop.is_set():self.error=str(exc);self.stop.set()
             finally:
@@ -198,7 +210,11 @@ class VideoSession:
                 except OSError:break
                 if addr==self.remote and not self.paused:
                     jpeg=assembler.push(p)
-                    if jpeg:self.latest=jpeg
+                    if jpeg:
+                        self.latest=jpeg
+                        if sink:
+                            try:sink(jpeg)
+                            except Exception:pass
         self.threads=[threading.Thread(target=fn,daemon=True) for fn in (send,receive)]
         for t in self.threads:t.start()
     def close(self):

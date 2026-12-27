@@ -72,6 +72,11 @@ final class CallScreen extends LinearLayout {
     private static int blend(int a,int b,float f){f=Math.max(0,Math.min(1,f));int aa=a>>>24,ar=(a>>16)&255,ag=(a>>8)&255,ab=a&255;int d=(int)(aa+((b>>>24)-aa)*f)<<24|(int)(ar+(((b>>16)&255)-ar)*f)<<16|(int)(ag+(((b>>8)&255)-ag)*f)<<8|(int)(ab+((b&255)-ab)*f);return d;}
     private final Host host;private final Avatars.Badge avatar;private final TextView name,number,status,note;private final TextView digits;
     private final LinearLayout grid,keys;private final FrameLayout panel;private final Round mute,pad,speaker,record,hold,hide,hangup;private final LinearLayout ends,tapRing;private final LockSlide lockRing;
+    private final LinearLayout info,work;
+    // Video (LAN extension-to-extension): a full-screen remote picture with a small self-preview and its own controls.
+    private final FrameLayout videoLayer;private final SurfaceView remoteSurface;private final TextureView localTexture;private final TextView videoName,videoHint;private final Round videoMute,videoFlip,videoHangup;
+    private H264Encoder encoder;private H264Decoder decoder;
+    private boolean videoOn,videoOffered,videoFront=true,videoWanted,surfReady,texReady;
     private boolean muted,recording,held;private int barHeight;
     /** After a tap, the engine needs a moment to report the new state; do not flip the button back meanwhile. */
     private long muteTap,recordTap;
@@ -82,7 +87,7 @@ final class CallScreen extends LinearLayout {
         // The photo reaches under the system bars; the controls stay between them.
         final int side=dp(16),edge=dp(compact?8:20);setPadding(side,edge,side,edge);
         setOnApplyWindowInsetsListener((v,i)->{v.setPadding(side+i.getSystemWindowInsetLeft(),edge+i.getSystemWindowInsetTop(),side+i.getSystemWindowInsetRight(),edge+i.getSystemWindowInsetBottom());return i;});
-        LinearLayout info=new LinearLayout(c);info.setOrientation(VERTICAL);info.setGravity(Gravity.CENTER);
+        info=new LinearLayout(c);info.setOrientation(VERTICAL);info.setGravity(Gravity.CENTER);
         name=text("",compact?26:32,Color.WHITE,true);name.setSingleLine();name.setEllipsize(android.text.TextUtils.TruncateAt.END);number=text("",16,SOFT,false);number.setSingleLine();number.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);status=text("",18,Color.WHITE,false);status.setPadding(0,dp(8),0,0);note=text("",13,SOFT,false);note.setPadding(0,dp(6),0,0);note.setMaxLines(3);
         int face=dp(compact?60:heightDp<600?64:104);avatar=new Avatars.Badge(c);LayoutParams ap=new LayoutParams(face,face);ap.bottomMargin=dp(compact||heightDp<600?8:16);info.addView(avatar,ap);
         for(TextView t:new TextView[]{name,number,status,note}){t.setGravity(Gravity.CENTER);info.addView(t,new LayoutParams(-1,-2));}
@@ -104,19 +109,53 @@ final class CallScreen extends LinearLayout {
         hangup=new Round("挂断",R.drawable.ic_call_hangup,RED,main,()->host.command("hangup"));
         boolean low=compact||heightDp<600;barHeight=low?60:72;
         // Locked: a single slider (answer right, decline left), like iPhone. Unlocked: two tap buttons, like iPhone.
-        lockRing=new LockSlide(c,barHeight-12,()->host.command("answer"),()->host.command("hangup"));
-        Round decline=new Round("拒绝",R.drawable.ic_call_hangup,RED,main,()->host.command("hangup")),pick=new Round("接听",R.drawable.ic_call_answer,GREEN,main,()->host.command("answer"));
+        lockRing=new LockSlide(c,barHeight-12,()->host.command("answer",videoOffered),()->host.command("hangup"));
+        Round decline=new Round("拒绝",R.drawable.ic_call_hangup,RED,main,()->host.command("hangup")),pick=new Round("接听",R.drawable.ic_call_answer,GREEN,main,()->host.command("answer",videoOffered));
         tapRing=new LinearLayout(c);tapRing.addView(decline.view,new LayoutParams(0,-2,1));tapRing.addView(pick.view,new LayoutParams(0,-2,1));
         ends=new LinearLayout(c);ends.addView(hangup.view,new LayoutParams(0,-2,1));
-        LinearLayout work=new LinearLayout(c);work.setOrientation(VERTICAL);work.setGravity(Gravity.BOTTOM);work.setClipChildren(false);
+        work=new LinearLayout(c);work.setOrientation(VERTICAL);work.setGravity(Gravity.BOTTOM);work.setClipChildren(false);
         int width=Math.min(getResources().getDisplayMetrics().widthPixels-dp(32),dp(400));
         if(compact){work.addView(panel,new LayoutParams(-1,0,1));work.addView(ends,new LayoutParams(-1,-2));work.addView(lockRing,new LayoutParams(-1,dp(barHeight)));work.addView(tapRing,new LayoutParams(-1,-2));addView(info,new LayoutParams(0,-1,1));addView(work,new LayoutParams(0,-1,1.25f));}
         else{
             work.addView(panel,new LayoutParams(-1,dp(Math.max(190,Math.min(290,heightDp*.42f)))));View space=new View(c);work.addView(space,new LayoutParams(1,dp(heightDp<600?8:22)));work.addView(ends,new LayoutParams(-1,-2));work.addView(lockRing,new LayoutParams(-1,dp(barHeight)));work.addView(tapRing,new LayoutParams(-1,-2));
             addView(info,new LayoutParams(width,0,1));addView(work,new LayoutParams(width,-2));
         }
+        // Video overlay: hidden until a video call is active; fills the screen while the audio UI is hidden.
+        videoLayer=new FrameLayout(c);videoLayer.setVisibility(GONE);videoLayer.setBackgroundColor(0xff000000);
+        remoteSurface=new SurfaceView(c);videoLayer.addView(remoteSurface,new FrameLayout.LayoutParams(-1,-1));
+        remoteSurface.getHolder().addCallback(new SurfaceHolder.Callback(){
+            public void surfaceCreated(SurfaceHolder h){surfReady=true;startDecoder();}
+            public void surfaceChanged(SurfaceHolder h,int f,int w,int hh){}
+            public void surfaceDestroyed(SurfaceHolder h){surfReady=false;stopDecoder();}
+        });
+        localTexture=new TextureView(c);
+        FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(dp(104),dp(150));lp.gravity=Gravity.TOP|Gravity.END;lp.topMargin=dp(16);lp.rightMargin=dp(16);
+        localTexture.setElevation(dp(6));videoLayer.addView(localTexture,lp);
+        localTexture.setSurfaceTextureListener(new TextureView.SurfaceTextureListener(){
+            public void onSurfaceTextureAvailable(android.graphics.SurfaceTexture st,int w,int hh){texReady=true;startEncoder();}
+            public boolean onSurfaceTextureDestroyed(android.graphics.SurfaceTexture st){texReady=false;stopEncoder();return true;}
+            public void onSurfaceTextureSizeChanged(android.graphics.SurfaceTexture st,int w,int hh){}
+            public void onSurfaceTextureUpdated(android.graphics.SurfaceTexture st){}
+        });
+        videoName=text("",20,Color.WHITE,true);videoName.setGravity(Gravity.CENTER);FrameLayout.LayoutParams np=new FrameLayout.LayoutParams(-1,-2);np.gravity=Gravity.TOP|Gravity.CENTER_HORIZONTAL;np.topMargin=dp(24);videoLayer.addView(videoName,np);
+        videoHint=text("",13,SOFT,false);videoHint.setGravity(Gravity.CENTER);FrameLayout.LayoutParams hp=new FrameLayout.LayoutParams(-1,-2);hp.gravity=Gravity.TOP|Gravity.CENTER_HORIZONTAL;hp.topMargin=dp(54);videoLayer.addView(videoHint,hp);
+        int vmain=low?56:64;
+        videoMute=new Round("静音",R.drawable.ic_call_mic,IDLE,vmain,()->{muted=!muted;muteTap=now();host.command("mute",muted);paint();});
+        videoFlip=new Round("翻转",R.drawable.ic_call_flip,IDLE,vmain,this::flipCamera);
+        videoHangup=new Round("挂断",R.drawable.ic_call_hangup,RED,vmain,()->host.command("hangup"));
+        LinearLayout vbar=new LinearLayout(c);vbar.setGravity(Gravity.CENTER);for(Round r:new Round[]{videoMute,videoFlip,videoHangup})vbar.addView(r.view,marginView(dp(14)));
+        FrameLayout.LayoutParams bp=new FrameLayout.LayoutParams(-1,-2);bp.gravity=Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL;bp.bottomMargin=dp(28);videoLayer.addView(vbar,bp);
+        addView(videoLayer,new LayoutParams(-1,-1));
         digits.setText(sent);
     }
+    private LayoutParams marginView(int m){LayoutParams p=new LayoutParams(-2,-2);p.setMargins(m,0,m,0);return p;}
+    /** Flip front/back; the encoder restarts and emits a fresh keyframe, the preview mirrors the front lens. */
+    private void flipCamera(){videoFront=!videoFront;if(encoder!=null)encoder.flip();if(localTexture!=null)localTexture.setScaleX(videoFront?-1:1);videoFlip.set(false,videoFront?"转后置":"转前置","切换前后摄像头");}
+    private void startEncoder(){if(!videoWanted||!texReady||encoder!=null)return;android.graphics.SurfaceTexture st=localTexture.getSurfaceTexture();if(st==null)return;st.setDefaultBufferSize(1280,720);localTexture.setScaleX(videoFront?-1:1);encoder=new H264Encoder();encoder.open(videoFront,new Surface(st));}
+    private void stopEncoder(){if(encoder!=null){encoder.release();encoder=null;}}
+    private void startDecoder(){if(!videoWanted||!surfReady||decoder!=null)return;decoder=new H264Decoder(remoteSurface.getHolder().getSurface());decoder.start();}
+    private void stopDecoder(){if(decoder!=null){decoder.release();decoder=null;}}
+    @Override protected void onDetachedFromWindow(){super.onDetachedFromWindow();stopEncoder();stopDecoder();}
     private String place="";
     /** Shown during an emergency call instead of other hints. */
     void place(String text){if(!text.equals(place)){place=text;avatar.setVisibility(text.isEmpty()?VISIBLE:GONE);note.setTextSize(text.isEmpty()?13:17);note.setTextColor(text.isEmpty()?SOFT:Color.WHITE);note.setMaxLines(text.isEmpty()?3:5);}}
@@ -125,13 +164,21 @@ final class CallScreen extends LinearLayout {
     void update(JSONObject s,String contact,Avatars.Face face,boolean speakerOn){
         avatar.show(face);
         String state=s.optString("state"),peer=s.optString("peer"),detail=s.optString("detail"),ended=s.optString("ended");boolean ringing=state.equals("ringing"),active=state.equals("active");
+        videoOffered=s.optBoolean("video_offered");boolean nowVideo=active&&s.optBoolean("video");
         if(now()-muteTap>1200)muted=s.optBoolean("muted");if(now()-recordTap>1200)recording=s.optBoolean("recording");held=s.optBoolean("held");
         String user=shortNumber(peer);boolean hidden=Numbers.hidden(peer);set(name,contact.isEmpty()?hidden?"未知号码":user:contact);set(number,contact.isEmpty()?hidden?"对方隐藏了号码":Countries.of(user):user);number.setVisibility(number.length()==0?GONE:VISIBLE);
         int t=s.optInt("timer");String time=t>=3600?String.format(Locale.ROOT,"%d:%02d:%02d",t/3600,t/60%60,t%60):String.format(Locale.ROOT,"%02d:%02d",t/60,t%60);
-        set(status,ringing?"来电":active?(held?"通话保持 · ":"")+time+(recording?" · ● 录音中":""):ended.isEmpty()?"呼叫中":ended);
+        set(status,ringing?(videoOffered?"视频来电":"来电"):active?(held?"通话保持 · ":"")+time+(recording?" · ● 录音中":""):ended.isEmpty()?"呼叫中":ended);
         set(note,!place.isEmpty()?place:active&&!detail.startsWith("已接通")?detail:"");
         boolean locked=ringing&&isLocked();panel.setVisibility(ringing?INVISIBLE:VISIBLE);lockRing.setVisibility(locked?VISIBLE:GONE);tapRing.setVisibility(ringing&&!locked?VISIBLE:GONE);ends.setVisibility(ringing?GONE:VISIBLE);mute.enable(ended.isEmpty());record.enable(ended.isEmpty());
         pad.enable(active);hold.enable(active);if(!active)keypad=false;grid.setVisibility(keypad?INVISIBLE:VISIBLE);keys.setVisibility(keypad?VISIBLE:GONE);paint();paintSpeaker(speakerOn);
+        setVideo(nowVideo,contact.isEmpty()?user:contact,time);
+    }
+    /** Switch between the audio layout and the full-screen video layout, starting/stopping the codec. */
+    private void setVideo(boolean on,String who,String time){
+        if(videoOn!=on){videoOn=on;videoWanted=on;videoLayer.setVisibility(on?VISIBLE:GONE);info.setVisibility(on?GONE:VISIBLE);work.setVisibility(on?GONE:VISIBLE);
+            if(on){VideoLink.active(true);startDecoder();startEncoder();}else{VideoLink.active(false);stopEncoder();stopDecoder();}}
+        if(on){set(videoName,who);set(videoHint,time);videoMute.icon.setImageResource(muted?R.drawable.ic_call_mic_off:R.drawable.ic_call_mic);videoMute.set(muted,muted?"已静音":"静音",muted?"已静音，点击取消":"静音");videoFlip.set(false,videoFront?"转后置":"转前置","切换前后摄像头");}
     }
     private boolean isLocked(){android.app.KeyguardManager k=(android.app.KeyguardManager)getContext().getSystemService(Context.KEYGUARD_SERVICE);return k!=null&&k.isKeyguardLocked();}
     private void paint(){

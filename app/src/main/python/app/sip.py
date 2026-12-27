@@ -496,7 +496,8 @@ class SipClient:
 
 
     def _video_allowed(self):
-        return self._signal_family()==socket.AF_INET and not (self.ice_enabled or self.secure_media or self.stun_host or self.turn_host or self.media_advertise_host or self.media_advertise_port)
+        # H.264 video may be server-relayed and may use SRTP (matching audio); only ICE/STUN/TURN video is unsupported.
+        return self._signal_family()==socket.AF_INET and not (self.ice_enabled or self.stun_host or self.turn_host)
 
     def invite(self, target, local_rtp_port, timeout=30, *, video_port=None, provisional_callback=None, call_id_callback=None):
         if self.dialing:raise RuntimeError('已有 SIP 呼叫事务')
@@ -540,9 +541,13 @@ class SipClient:
         media_ip,media_port=self.media_address(local_ip,local_rtp_port)
         sdp=build_audio_sdp(media_ip,media_port,self.payloads,origin=origin,secure_key=local_key,rtcp_port=self.discovered_rtcp_port,rtcp_host=self.discovered_rtcp_host)
         if self.ice_enabled:sdp+=self.ice_agent.attributes()
+        video_key=None
         if video_port is not None:
-            from .video import video_offer
-            sdp+=video_offer(local_ip,video_port)
+            from .video_h264 import video_offer
+            if self.secure_media:
+                from .secure_media import new_key
+                video_key=new_key()
+            sdp+=video_offer(media_ip,video_port,secure_key=video_key,rtcp_port=int(video_port)+1)
         from_header=f'<sip:{self.username}@{self.domain}>;tag={local_tag}' 
         auth_header=None; deadline=time.monotonic()+float(timeout)
         while True:
@@ -595,7 +600,8 @@ class SipClient:
             if self.secure_media:
                 if media['remote_key']==local_key:raise ValueError('SRTP 对端密钥重复')
                 media['local_key']=local_key
-            from .video import media_layout,parse_video
+            from .video import media_layout
+            from .video_h264 import parse_video
             _,sections=media_layout(body)
             expected=2 if video_port is not None else 1
             if len(sections)!=expected or sections[0][0][0]!='audio':raise ValueError('SIP 应答媒体数量或顺序与邀约不一致')
@@ -603,7 +609,9 @@ class SipClient:
                 if sections[1][0][0]!='video':raise ValueError('SIP 视频应答顺序异常')
                 video=parse_video(body)
                 if int(sections[1][0][1]) and video is None:raise ValueError('对端视频编码或加密模式不受支持')
+                if video and video.get('disabled'):video=None           # peer answered m=video 0 -> audio only
                 self.dialog['video']=video
+                self.dialog['video_local_key']=video_key
             if self.ice_enabled:
                 self.ice_agent.set_remote(body,media);self.ice_agent.wait_ready()
             self.dialog['media']=media
@@ -700,8 +708,9 @@ class SipClient:
                     from .ice import audio_ice
                     audio_ice(req.body.decode('utf-8'))
                     if not media['rtcp_port']:raise ValueError('ICE requires separate RTCP')
-                from .video import parse_video
+                from .video_h264 import parse_video
                 offered_video=parse_video(req.body.decode('utf-8')) if self._video_allowed() else None
+                if offered_video and offered_video.get('disabled'):offered_video=None
                 if self.secure_media:
                     from .secure_media import new_key
                     media['local_key']=new_key()
@@ -785,7 +794,7 @@ class SipClient:
                 if self.secure_media:offer['local_key']=d['media'].get('local_key')
                 d['advertised_media_ip'],d['advertised_media_port']=self.ice_agent.mappings[0]
                 d['advertised_rtcp_host'],d['advertised_rtcp_port']=self.ice_agent.mappings[1]
-            from .video import answer_layout
+            from .video_h264 import answer_layout
             answer=build_audio_sdp(d.get('advertised_media_ip',d['local_ip']),d.get('advertised_media_port',d['rtp_port']),(d['media']['payload_type'],),direction,d['sdp_origin'],d['sdp_version'],secure_key=d['media'].get('local_key'),rtcp_port=d.get('advertised_rtcp_port'),rtcp_host=d.get('advertised_rtcp_host'))
             if self.ice_enabled:answer+=self.ice_agent.attributes()
             answer=answer_layout(answer,req.body.decode('utf-8')).encode()
@@ -884,7 +893,7 @@ class SipClient:
         via=f"SIP/2.0/{self.transport} {hostport(d['local_ip'],self.local_port)};branch=z9hG4bK{secrets.token_hex(10)};rport"
         headers=[('via',via),('max-forwards','70'),('from',d['from']),('to',d['to']),('call-id',d['call_id']),('cseq',f'{seq} INVITE'),('contact',f"<sip:{self.username}@{hostport(d['local_ip'],self.local_port)};transport={self.transport.lower()}>"),('content-type','application/sdp')]
         body=build_audio_sdp(d.get('advertised_media_ip',d['local_ip']),d.get('advertised_media_port',d['rtp_port']),(d['media']['payload_type'],),direction,d['sdp_origin'],d['sdp_version'],secure_key=d['media'].get('local_key'),rtcp_port=d.get('advertised_rtcp_port'),rtcp_host=d.get('advertised_rtcp_host'))
-        from .video import answer_layout
+        from .video_h264 import answer_layout
         if self.ice_enabled:body+=self.ice_agent.attributes()
         body=answer_layout(body,d.get('sdp_template') or body).encode()
         packet=Message(f"INVITE {d['target']} SIP/2.0",headers,body).wire()
@@ -944,16 +953,19 @@ class SipClient:
         self.local_host=local_ip
         origin=int(time.time());media_ip,media_port=self.media_address(local_ip,local_rtp_port)
         sdp=build_audio_sdp(media_ip,media_port,p['media']['negotiated_payloads'],origin=origin,secure_key=p['media'].get('local_key'),rtcp_port=self.discovered_rtcp_port,rtcp_host=self.discovered_rtcp_host)
-        from .video import answer_layout
-        video=None
+        from .video_h264 import answer_layout
+        video=None;video_key=None
         if video_port is not None:
-            if not p.get('video') or not self._video_allowed() or int(video_port) in (int(local_rtp_port),int(local_rtp_port)+1):raise ValueError('对端未提供可用局域网 JPEG 视频或端口冲突')
-            video={**p['video'],'local_host':local_ip,'local_port':int(video_port)}
+            if not p.get('video') or not self._video_allowed() or int(video_port) in (int(local_rtp_port),int(local_rtp_port)+1):raise ValueError('对端未提供可用视频或端口冲突')
+            if self.secure_media:
+                from .secure_media import new_key
+                video_key=new_key()
+            video={**p['video'],'local_host':media_ip,'local_port':int(video_port),'rtcp_port':int(video_port)+1,'secure_key':video_key}
         template=req.body.decode('utf-8')
         if self.ice_enabled:sdp+=self.ice_agent.attributes()
         sdp=answer_layout(sdp,template,video).encode()
         packet=self._finish_invite(200,'OK',sdp)
-        self.dialog={'call_id':req.get('call-id'),'local_tag':p['tag'],'remote_tag':tag(req.get('from')),'from':req.get('to')+';tag='+p['tag'],'to':req.get('from'),'target':p['contact'],'cseq':0,'local_ip':local_ip,'media':p['media'],'state':'confirmed','peer':p['peer'],'incoming':True,'await_ack':True,'invite_seq':int(req.get('cseq').split()[0]),'ack_deadline':time.monotonic()+32,'next_200':time.monotonic()+.5,'interval':.5,'answer_packet':packet,'rtp_port':int(local_rtp_port),'advertised_media_ip':media_ip,'advertised_media_port':media_port,'advertised_rtcp_port':self.discovered_rtcp_port,'advertised_rtcp_host':self.discovered_rtcp_host,'sdp_template':template,'video':p.get('video') if video else None,'sdp_origin':origin,'sdp_version':1,'local_held':False,'media_direction':'sendrecv','remote_seq':int(req.get('cseq').split()[0]),'hold_acks':{}}
+        self.dialog={'call_id':req.get('call-id'),'local_tag':p['tag'],'remote_tag':tag(req.get('from')),'from':req.get('to')+';tag='+p['tag'],'to':req.get('from'),'target':p['contact'],'cseq':0,'local_ip':local_ip,'media':p['media'],'state':'confirmed','peer':p['peer'],'incoming':True,'await_ack':True,'invite_seq':int(req.get('cseq').split()[0]),'ack_deadline':time.monotonic()+32,'next_200':time.monotonic()+.5,'interval':.5,'answer_packet':packet,'rtp_port':int(local_rtp_port),'advertised_media_ip':media_ip,'advertised_media_port':media_port,'advertised_rtcp_port':self.discovered_rtcp_port,'advertised_rtcp_host':self.discovered_rtcp_host,'sdp_template':template,'video':p.get('video') if video else None,'video_local_key':video_key,'sdp_origin':origin,'sdp_version':1,'local_held':False,'media_direction':'sendrecv','remote_seq':int(req.get('cseq').split()[0]),'hold_acks':{}}
         if self.ice_enabled:self.ice_agent.wait_ready()
         return dict(self.dialog)
 

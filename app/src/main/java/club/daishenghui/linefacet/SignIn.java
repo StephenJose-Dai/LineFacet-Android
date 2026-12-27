@@ -5,12 +5,15 @@ import android.content.*;
 final class SignIn {
     private SignIn(){}
     private static SharedPreferences prefs(Context c){return c.getSharedPreferences("linefacet",Context.MODE_PRIVATE);}
-    static void set(Context c,boolean on){prefs(c).edit().putBoolean("signed_in",on).apply();}
+    /** True once a registration has succeeded in this app run; reset when the process restarts (after an update or a kill). */
+    static volatile boolean sessionReady;
+    static void set(Context c,boolean on){sessionReady=on;prefs(c).edit().putBoolean("signed_in",on).apply();}
     static boolean active(Context c){
-        String s=PhoneService.snapshot.optString("state");if(s.equals("ready")||CallIsland.visibleFor(s))return true;
-        // Versions before 26.12.270031 only remembered that the user wanted to be online.
-        if(!prefs(c).getBoolean("signed_in",KeepAlive.online(c)))return false;
-        return PhoneService.instance!=null||KeepAlive.enabled(c)&&KeepAlive.online(c)&&CredentialStore.has(c);
+        // The app is usable only after a successful registration. A network drop after that keeps the user in (reconnecting);
+        // a fresh start (app update or process kill) returns to the sign-in page until registration succeeds again.
+        String s=PhoneService.snapshot.optString("state");
+        if(s.equals("ready")||CallIsland.visibleFor(s)){sessionReady=true;return true;}
+        return sessionReady;
     }
     /** Short reason for the sign-in page. */
     static String explain(String problem){

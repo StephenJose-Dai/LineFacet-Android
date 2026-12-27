@@ -17,6 +17,7 @@ import blocking
 from vault import RecordingWriter, recover
 from app.sip import SipClient, RtpMediaSession, CallCancelled, HoldUncertain
 from app.sip_early_playback import EarlyPlayback
+from app.video_h264 import VideoSession
 
 
 def now(): return dt.datetime.now().astimezone().isoformat(timespec='seconds')
@@ -219,7 +220,7 @@ REGISTER_EVERY=45   # also notices a server that restarted quickly and forgot th
 
 class Phone(threading.Thread):
     def __init__(self,history,events,backend=None):
-        super().__init__(daemon=True);self.history=history;self.events=events;self.backend=backend;self.commands=queue.Queue();self.client=None;self.media=None;self.state='offline';self.call=None;self.recording=None;self.started_at=None;self.config={};self.stop_requested=threading.Event();self.cancel_requested=threading.Event();self.action_lock=threading.Lock();self.last_quality=0;self.last_media_error=None;self.want_mute=False;self.want_record=None;self.network_changed=False;self.last_keepalive=0;self.probing=True;self.unanswered=False;self.location_refused=None;self.early=None;self.ringing_at=None;self.rules={};history.refuse_text=lambda sender,body:blocking.text(self.rules,sender,body);history.warn=lambda s:self.log(s,'error');self.reset_probe()
+        super().__init__(daemon=True);self.history=history;self.events=events;self.backend=backend;self.commands=queue.Queue();self.client=None;self.media=None;self.state='offline';self.call=None;self.recording=None;self.started_at=None;self.config={};self.stop_requested=threading.Event();self.cancel_requested=threading.Event();self.action_lock=threading.Lock();self.last_quality=0;self.last_media_error=None;self.want_mute=False;self.want_record=None;self.network_changed=False;self.last_keepalive=0;self.probing=True;self.unanswered=False;self.location_refused=None;self.early=None;self.ringing_at=None;self.rules={};history.refuse_text=lambda sender,body:blocking.text(self.rules,sender,body);history.warn=lambda s:self.log(s,'error');self.video=None;self.videolink=None;self.incoming_video=False;self.reset_probe()
     def emit(self,kind,*args): self.events.put((kind,args))
     def log(self,s,level='info'):self.emit('log',level,str(s))
     def trace(self,arrow,data):
@@ -375,11 +376,49 @@ class Phone(threading.Thread):
         if self.state!='dialing' or at is None or time.monotonic()<at or self.cancel_requested.is_set():return False
         heard=early.heard_at if early else None
         return heard is None or time.monotonic()-heard>RINGBACK_GAP
-    def dial(self,target,place=''):
+    def video_ready(self):
+        """True when the account can negotiate H.264 video (the server decides per call whether it is an
+        extension-to-extension call and may answer m=video 0). ICE/STUN/TURN video is not supported."""
+        c=self.client
+        try:return bool(c and c.registered and c._video_allowed())
+        except Exception:return False
+    def _vsrc(self):
+        """One encoded H.264 access unit from MediaCodec (Annex B) with its presentation time, or None."""
+        if not self.videolink:return None
+        au=self.videolink.encodedFrame()
+        return (bytes(au),self.videolink.encodedPts()) if au else None
+    def _open_video_port(self):
+        """Reserve the video RTP/RTCP socket pair before INVITE/answer so the port goes into the SDP. Returns the port, or None."""
+        if not self.video_ready():return None
+        try:self.video=VideoSession();return self.video.port
+        except Exception as e:self.log(f'视频端口分配失败：{e}','warn');self.video=None;return None
+    def _begin_video(self,d):
+        """After the dialog is confirmed, stream H.264 to the peer's video address. The camera encoder and
+        decoder run in the UI (fed through VideoLink); here we only move RTP, SRTP and RTCP keyframe asks."""
+        v=d.get('video') if isinstance(d,dict) else None
+        if not v or v.get('disabled') or self.video is None or self.videolink is None:self._drop_video();return
+        try:
+            lk=d.get('video_local_key')
+            secure=(lk,v['remote_key']) if v.get('secure') and lk and v.get('remote_key') else None
+            self.video.start(v,source=self._vsrc,sink=self.videolink.decode,keyframe_request=self.videolink.forceKeyframe,secure=secure)
+            self.video.request_keyframe()   # spec §5: ask the peer for a keyframe right after connecting
+            self.log('视频通话已建立')
+        except Exception as e:
+            self.log(f'视频启动失败，转为语音：{e}','warn');self._drop_video()
+    def _drop_video(self):
+        vs,self.video=self.video,None
+        if vs:
+            try:vs.close()
+            except Exception:pass
+        if self.videolink:
+            try:self.videolink.clear()
+            except Exception:pass
+    def dial(self,target,place='',video=False):
         """place: a geo: URI, only for emergency numbers."""
         self.require_ready();target=target.strip()
         if not re.fullmatch(r'(?:[A-Za-z0-9_.+*#-]{1,64}|sip:[A-Za-z0-9_.+*#-]{1,64}@[A-Za-z0-9_.:\[\]-]{1,255})',target):raise ValueError('被叫号码或 SIP URI 格式错误')
         self.begin_call('呼出',target);self.early=None;self.ringing_at=None;self.status('dialing','正在拨号');res=None;early=None
+        self.video=None;self.video_front=True;vp=self._open_video_port() if video else None
         try:
             p,res=self.reserve()
             if self.client._video_allowed():early=EarlyPlayback(res,self.config.get('output'),self.client.payloads,backend=self.backend,pcm_sink=(lambda pcm:self.recording.feed('downlink',pcm)) if self.recording else None);self.early=early
@@ -391,10 +430,11 @@ class Phone(threading.Thread):
                 if 180<=code<200 and self.ringing_at is None:self.ringing_at=time.monotonic()+(1.5 if early and early.thread else 0)
             if self.cancel_requested.is_set():raise CallCancelled('呼叫已取消')
             self.client.place=place
-            d=self.client.invite(target,p,timeout=65,provisional_callback=provisional,call_id_callback=lambda cid:self.history.update(self.call,call_id=cid))
+            d=self.client.invite(target,p,timeout=65,video_port=vp,provisional_callback=provisional,call_id_callback=lambda cid:self.history.update(self.call,call_id=cid))
             if early:early.close()
             if self.cancel_requested.is_set():self.client.hangup();raise CallCancelled('呼叫已取消')
             self.open_media(d,p,res)
+            if self.video:self._begin_video(d)
         except Exception as e:
             if isinstance(e,OSError) and self.client:self.client.refresh_due_at=0
             if not isinstance(e,CallCancelled) and not needs_udp(e,self.config.get('transport','UDP')):self.emit('outcome',{'id':self.call,'peer':target,'say':outcome(e,self.ringing_at is not None)})
@@ -403,11 +443,13 @@ class Phone(threading.Thread):
         finally:
             if early:early.close()
             if res:res.close()
-    def answer(self):
+    def answer(self,video=False):
         if self.state!='ringing':raise RuntimeError('没有待接来电')
-        res=None
+        res=None;self.video=None;self.video_front=True
+        vp=self._open_video_port() if (video and self.incoming_video) else None
         try:
-            p,res=self.reserve();d=self.client.answer_incoming(p);self.open_media(d,p,res)
+            p,res=self.reserve();d=self.client.answer_incoming(p,video_port=vp);self.open_media(d,p,res)
+            if self.video:self._begin_video(d)
         except Exception as e:self.abort_call(e);raise
         finally:
             if res:res.close()
@@ -433,6 +475,7 @@ class Phone(threading.Thread):
             reason='挂断未确认：'+str(e);c.close();c.dialog=None;c.retry_at=time.monotonic()+2;self.log(reason,'warn')
         finally:self.finish(reason)
     def finish(self,reason):
+        self._drop_video();self.incoming_video=False
         if self.media:
             try:self.media.close()
             except Exception as e:self.log('媒体关闭异常：'+str(e),'error')
@@ -522,6 +565,6 @@ class Phone(threading.Thread):
                 if why:
                     c.reject_incoming(603,'Decline','blacklist');self.history.put_blocked('blocked_call',why,direction='呼入',target=event['caller'],account=self.config['user'],duration=0)
                     self.emit('refresh');self.log(f"已拦截来电 {short_number(event['caller'])}：{why}")
-                elif kind=='incoming':self.begin_call('呼入',event['caller'],c.pending_incoming['request'].get('call-id'));self.status('ringing','有新来电')
+                elif kind=='incoming':self.incoming_video=bool(event.get('video'));self.begin_call('呼入',event['caller'],c.pending_incoming['request'].get('call-id'));self.status('ringing','有新来电')
                 elif kind in ('cancelled','timeout'):self.finish('对方取消' if kind=='cancelled' else '未接来电')
         # MESSAGE can also arrive inside another SIP transaction.

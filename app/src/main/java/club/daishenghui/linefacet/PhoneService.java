@@ -114,8 +114,9 @@ public final class PhoneService extends Service {
     public void command(String name,JSONArray args){if(closing)return;if(name.equals("hangup")&&ended!=null){finishSaying();return;}try{(bridge==null?worker:quick).execute(()->{try{if(bridge==null)throw new IllegalStateException("SIP 引擎未启动");bridge.callAttr("submit",name,args.toString());}catch(Exception e){fail(e);}});}catch(RejectedExecutionException ignored){}}
     private volatile long dialledAt;private String dialledTo="",lastCall="";
     /** Shows the call at once. The engine needs a moment to report it, and a button without effect would be pressed again. */
-    synchronized boolean dial(String number,String place){
-        if(!snapshot.optString("state").equals("ready"))return false;lastCall=newestCall(snapshot);dialledTo=number;dialledAt=SystemClock.elapsedRealtime();snapshot=dialling(snapshot);routeFor("dialing");command("dial",new JSONArray().put(number).put(place));return true;
+    synchronized boolean dial(String number,String place){return dial(number,place,false);}
+    synchronized boolean dial(String number,String place,boolean video){
+        if(!snapshot.optString("state").equals("ready"))return false;lastCall=newestCall(snapshot);dialledTo=number;dialledAt=SystemClock.elapsedRealtime();snapshot=dialling(snapshot);routeFor("dialing");command("dial",new JSONArray().put(number).put(place).put(video));return true;
     }
     private static String newestCall(JSONObject s){JSONArray a=s.optJSONArray("calls");JSONObject o=a==null?null:a.optJSONObject(0);return o==null?"":o.optString("id");}
     private JSONObject dialling(JSONObject s){try{return new JSONObject(s.toString()).put("state","dialing").put("detail","正在拨号").put("peer",dialledTo).put("timer",0);}catch(JSONException e){return s;}}
