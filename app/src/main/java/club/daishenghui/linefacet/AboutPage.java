@@ -45,8 +45,8 @@ final class AboutPage {
     private LinearLayout section(String title){LinearLayout c=a.card();a.add(c,a.txt(title,18,INK,true),MATCH,WRAP);a.gap(c,8);a.add(view,c,MATCH,WRAP);a.gap(view,10);return c;}
     private void link(LinearLayout to,int icon,int color,String title,String detail,String url){
         LinearLayout r=a.row();r.setPadding(a.dp(4),a.dp(7),a.dp(4),a.dp(7));ImageView i=new ImageView(a);i.setImageResource(icon);int p=a.dp(9);i.setPadding(p,p,p,p);i.setBackground(a.bg(color,12));a.add(r,i,40,40);a.gap(r,12);
-        LinearLayout t=a.column();a.add(t,a.txt(title,16,INK,true),MATCH,WRAP);a.add(t,a.txt(detail,13,SECOND,false),MATCH,WRAP);r.addView(t,new LinearLayout.LayoutParams(0,WRAP,1));a.add(r,a.txt("›",22,SECOND,false),WRAP,WRAP);
-        r.setClickable(true);r.setFocusable(true);r.setContentDescription(title+"，"+detail);r.setOnClickListener(v->{try{a.startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)));}catch(ActivityNotFoundException e){Toast.makeText(a,"没有可用的浏览器："+url,Toast.LENGTH_LONG).show();}});a.add(to,r,MATCH,WRAP);
+        LinearLayout t=a.column();t.setGravity(Gravity.CENTER_VERTICAL);a.add(t,a.txt(title,16,INK,true),MATCH,WRAP);r.addView(t,new LinearLayout.LayoutParams(0,WRAP,1));a.add(r,a.txt("›",22,SECOND,false),WRAP,WRAP);
+        r.setClickable(true);r.setFocusable(true);r.setContentDescription(title);r.setOnClickListener(v->{try{a.startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)));}catch(ActivityNotFoundException e){Toast.makeText(a,"没有可用的浏览器："+url,Toast.LENGTH_LONG).show();}});a.add(to,r,MATCH,WRAP);
     }
     private void code(LinearLayout to,int image,String title){
         LinearLayout c=a.column();c.setGravity(Gravity.CENTER_HORIZONTAL);ImageView i=picture(image);c.addView(i,new LinearLayout.LayoutParams(MATCH,WRAP));TextView t=a.txt(title,13,INK,false);t.setGravity(Gravity.CENTER);t.setPadding(0,a.dp(6),0,0);a.add(c,t,MATCH,WRAP);

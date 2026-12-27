@@ -14,7 +14,7 @@ final class SmsPages {
         Composer(MainActivity a,String draft,Send run){
             super(a);this.a=a;setOrientation(VERTICAL);setBackground(a.bg(0xfffafaff,0));setPadding(a.dp(10),a.dp(6),a.dp(10),a.dp(8));count=a.txt("",12,SECOND,false);count.setGravity(Gravity.END);count.setPadding(0,0,a.dp(58),a.dp(4));a.add(this,count,-1,-2);
             LinearLayout line=a.row();line.setGravity(Gravity.BOTTOM);text=a.capsule("短信",a.draft(draft));text.setSingleLine(false);text.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE);text.setMaxLines(6);text.setVerticalScrollBarEnabled(true);text.setPadding(a.dp(18),a.dp(12),a.dp(18),a.dp(12));line.addView(text,new LayoutParams(0,-2,1));a.gap(line,8);
-            send=a.action("↑",Color.WHITE,ACCENT,()->{String s=text.getText().toString();if(s.trim().isEmpty())return;if(s.length()>Chats.LIMIT){a.toast("最多 "+Chats.LIMIT+" 字，已超出 "+(s.length()-Chats.LIMIT)+" 字");return;}run.to(s);});send.setTextSize(22);send.setContentDescription("发送");a.add(line,send,50,50);a.add(this,line,-1,-2);
+            send=a.action("↑",Color.WHITE,ACCENT,()->{String s=text.getText().toString();if(s.trim().isEmpty())return;if(s.length()>Chats.LIMIT){a.toast("最多 "+Chats.LIMIT+" 字，已超出 "+(s.length()-Chats.LIMIT)+" 字");return;}run.to(s);});send.setTextSize(22);send.setBackground(a.oval(ACCENT));send.setContentDescription("发送");a.add(line,send,48,48);a.add(this,line,-1,-2);
             text.addTextChangedListener(new Watch(()->{a.draft(draft,text.getText().toString());sync();}));sync();
         }
         void sync(){
@@ -30,11 +30,11 @@ final class SmsPages {
     static final class Conversation extends LinearLayout {
         final Composer composer;private final MainActivity a;private final String peer,key;private final Bubbles bubbles=new Bubbles();private final TextView empty;private List<JSONObject> shown=new ArrayList<>();private int loading;
         Conversation(MainActivity a,String peer){
-            super(a);this.a=a;this.peer=peer;key=Chats.key(peer);setOrientation(VERTICAL);boolean hidden=Numbers.hidden(peer);String number=CallScreen.shortNumber(peer),name=Contacts.label(a,peer);
-            LinearLayout h=head(a,a::onBackPressed);Avatars.Badge face=new Avatars.Badge(a);face.show(Avatars.of(a,peer));a.add(h,face,40,40);a.gap(h,10);LinearLayout words=a.column();TextView title=a.txt(hidden?"未知号码":name.isEmpty()?number:name,18,Color.WHITE,true),sub=a.txt(name.isEmpty()||hidden?"":number,13,0xffe4e2ff,false);for(TextView t:new TextView[]{title,sub}){t.setSingleLine();t.setEllipsize(TextUtils.TruncateAt.END);a.add(words,t,-1,-2);}sub.setVisibility(sub.length()==0?GONE:VISIBLE);h.addView(words,new LayoutParams(0,-2,1));
-            if(!hidden){TextView call=a.action("☎",Color.WHITE,0x30ffffff,()->a.callTo(peer));call.setTextSize(19);call.setContentDescription("拨打");a.add(h,call,44,44);a.gap(h,8);}TextView more=a.action("⋮",Color.WHITE,0x30ffffff,()->a.chatMenu(peer,shown));more.setTextSize(20);more.setContentDescription("更多");a.add(h,more,44,44);a.add(this,h,-1,60);
+            super(a);this.a=a;this.peer=peer;key=Chats.key(peer);setOrientation(VERTICAL);boolean system=Numbers.system(peer),hidden=Numbers.hidden(peer),noReply=hidden||system;String number=CallScreen.shortNumber(peer),name=Contacts.label(a,peer);
+            LinearLayout h=head(a,a::onBackPressed);Avatars.Badge face=new Avatars.Badge(a);face.show(Avatars.of(a,peer));a.add(h,face,40,40);a.gap(h,10);LinearLayout words=a.column();TextView title=a.txt(system?"未接来电":hidden?"未知号码":name.isEmpty()?number:name,18,Color.WHITE,true),sub=a.txt(name.isEmpty()||hidden||system?"":number,13,0xffe4e2ff,false);for(TextView t:new TextView[]{title,sub}){t.setSingleLine();t.setEllipsize(TextUtils.TruncateAt.END);a.add(words,t,-1,-2);}sub.setVisibility(sub.length()==0?GONE:VISIBLE);h.addView(words,new LayoutParams(0,-2,1));
+            if(!noReply){TextView call=a.action("☎",Color.WHITE,0x30ffffff,()->a.callTo(peer));call.setTextSize(19);call.setContentDescription("拨打");a.add(h,call,44,44);a.gap(h,8);}TextView more=a.action("⋮",Color.WHITE,0x30ffffff,()->a.chatMenu(peer,shown));more.setTextSize(20);more.setContentDescription("更多");a.add(h,more,44,44);a.add(this,h,-1,60);
             FrameLayout box=new FrameLayout(a);ListView list=new ListView(a);list.setAdapter(bubbles);list.setDivider(null);list.setSelector(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));list.setStackFromBottom(true);list.setTranscriptMode(AbsListView.TRANSCRIPT_MODE_NORMAL);list.setPadding(a.dp(10),a.dp(8),a.dp(10),a.dp(8));list.setClipToPadding(false);list.setOnItemClickListener((p,v,i,id)->a.messageOptions(shown.get(i)));box.addView(list,new FrameLayout.LayoutParams(-1,-1));
-            empty=a.txt("",14,SECOND,false);empty.setGravity(Gravity.CENTER);box.addView(empty,new FrameLayout.LayoutParams(-1,a.dp(120)));addView(box,new LayoutParams(-1,0,1));composer=hidden?null:new Composer(a,key,s->a.sendSms(Collections.singletonList(peer),s));if(composer!=null)a.add(this,composer,-1,-2);
+            empty=a.txt("",14,SECOND,false);empty.setGravity(Gravity.CENTER);box.addView(empty,new FrameLayout.LayoutParams(-1,a.dp(120)));addView(box,new LayoutParams(-1,0,1));composer=noReply?null:new Composer(a,key,s->a.sendSms(Collections.singletonList(peer),s));if(composer!=null)a.add(this,composer,-1,-2);
         }
         void reload(){final int id=++loading;Records.load(a,"message",r->{if(id==loading)received(r);});}
         void received(List<JSONObject> r){
@@ -50,13 +50,18 @@ final class SmsPages {
                 // One time for messages that belong together, as in the phone's own app.
                 String t=o.optString("time"),before=i==0?"":shown.get(i-1).optString("time");boolean apart=before.length()<16||t.length()<16||!before.substring(0,15).equals(t.substring(0,15));b.time.setVisibility(apart?VISIBLE:GONE);b.time.setText(Chats.when(o,true));
                 b.text.setText(o.optString("text"));b.text.setBackground(a.bg(in?0xffffffff:MINE,20));b.line.setGravity(in?Gravity.START:Gravity.END);b.state.setGravity(in?Gravity.START:Gravity.END);
-                b.state.setText(in?"":failed?"未送达，点此重发":Chats.sending(o)?"正在发送…":i==shown.size()-1?"已发送":"");b.state.setTextColor(failed?RED:SECOND);b.state.setVisibility(b.state.length()==0?GONE:VISIBLE);b.view.setContentDescription((in?"对方：":"我：")+b.text.getText()+"，"+Chats.when(o,true)+"，"+b.state.getText());return b.view;
+                b.state.setText(in?"":failed?"未送达，点此重发":Chats.sending(o)?"正在发送…":i==shown.size()-1?"已发送":"");b.state.setTextColor(failed?RED:SECOND);b.state.setVisibility(b.state.length()==0?GONE:VISIBLE);b.view.setContentDescription((in?"对方：":"我：")+b.text.getText()+"，"+Chats.when(o,true)+"，"+b.state.getText());
+                // Missed-call notices carry voicemail ids (X-LineFacet-Missed); show a link to open each recording.
+                b.vms.removeAllViews();org.json.JSONArray ids=o.optJSONArray("voicemails");
+                if(ids!=null&&ids.length()>0){b.vms.setVisibility(VISIBLE);for(int k=0;k<ids.length();k++){final String id=ids.optString(k);if(!id.matches("[0-9a-f]{32}"))continue;TextView link=a.action(ids.length()>1?"▶ 收听留言 "+(k+1):"▶ 收听留言",0xff634af1,0xffe9e6ff,()->a.openVoicemail(id));link.setTextSize(14);LayoutParams lp=new LayoutParams(-2,a.dp(40));lp.topMargin=a.dp(4);lp.gravity=Gravity.START;b.vms.addView(link,lp);}}else b.vms.setVisibility(GONE);
+                return b.view;
             }
         }
         private final class Bubble {
-            final LinearLayout view,line;final TextView time,text,state;
+            final LinearLayout view,line,vms;final TextView time,text,state;
             Bubble(){
                 view=a.column();time=a.txt("",12,SECOND,false);time.setGravity(Gravity.CENTER);time.setPadding(0,a.dp(12),0,a.dp(6));a.add(view,time,-1,-2);line=a.row();text=a.txt("",16,INK,false);text.setPadding(a.dp(14),a.dp(10),a.dp(14),a.dp(10));text.setLineSpacing(a.dp(3),1);text.setMaxWidth((int)(a.getResources().getDisplayMetrics().widthPixels*.76f));line.addView(text,new LayoutParams(-2,-2));line.setPadding(0,a.dp(3),0,a.dp(3));a.add(view,line,-1,-2);
+                vms=a.column();a.add(view,vms,-1,-2);
                 state=a.txt("",12,SECOND,false);state.setPadding(a.dp(6),0,a.dp(6),a.dp(2));a.add(view,state,-1,-2);view.setLayoutParams(new AbsListView.LayoutParams(-1,-2));view.setTag(this);
             }
         }

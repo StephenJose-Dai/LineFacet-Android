@@ -115,7 +115,7 @@ public final class PhoneService extends Service {
     private volatile long dialledAt;private String dialledTo="",lastCall="";
     /** Shows the call at once. The engine needs a moment to report it, and a button without effect would be pressed again. */
     synchronized boolean dial(String number,String place){
-        if(!snapshot.optString("state").equals("ready"))return false;lastCall=newestCall(snapshot);dialledTo=number;dialledAt=SystemClock.elapsedRealtime();snapshot=dialling(snapshot);command("dial",new JSONArray().put(number).put(place));return true;
+        if(!snapshot.optString("state").equals("ready"))return false;lastCall=newestCall(snapshot);dialledTo=number;dialledAt=SystemClock.elapsedRealtime();snapshot=dialling(snapshot);routeFor("dialing");command("dial",new JSONArray().put(number).put(place));return true;
     }
     private static String newestCall(JSONObject s){JSONArray a=s.optJSONArray("calls");JSONObject o=a==null?null:a.optJSONObject(0);return o==null?"":o.optString("id");}
     private JSONObject dialling(JSONObject s){try{return new JSONObject(s.toString()).put("state","dialing").put("detail","正在拨号").put("peer",dialledTo).put("timer",0);}catch(JSONException e){return s;}}

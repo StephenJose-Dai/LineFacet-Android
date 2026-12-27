@@ -96,7 +96,8 @@ class History:
         text=kw.get('body',b'').decode('utf-8',errors='replace');direction=kw.get('direction','')
         why=self.refuse_text(source,text) if direction=='呼入' else ''
         if why:return self.put_blocked('blocked_message',why,source=source,target=destination,direction=direction,account=account,text=text)
-        return self.put('message',call_id=call_id,account=account,source=source,target=destination,direction=direction,text=text,state='等待应答')
+        extra={'voicemails':kw['voicemails']} if kw.get('voicemails') else {}
+        return self.put('message',call_id=call_id,account=account,source=source,target=destination,direction=direction,text=text,state='等待应答',**extra)
     def put_blocked(self,kind,why,**data):
         """Kept apart from normal records, so nothing rings or notifies. Only the newest are kept."""
         ident=self.put(kind,reason=why,state='已拦截',**data)
@@ -425,7 +426,7 @@ class Phone(threading.Thread):
         if not self.call:return
         c=self.client;reason='本端挂断'
         try:
-            if c.pending_incoming:c.reject_incoming();reason='已拒接'
+            if c.pending_incoming:c.reject_incoming(603,'Decline','rejected');reason='已拒接'
             elif getattr(c,'dialog',None):c.hangup()
             else:reason='呼叫已结束'
         except Exception as e:
@@ -519,7 +520,7 @@ class Phone(threading.Thread):
                 kind=event['event']
                 why=blocking.call(self.rules,event['caller']) if kind=='incoming' else ''
                 if why:
-                    c.reject_incoming();self.history.put_blocked('blocked_call',why,direction='呼入',target=event['caller'],account=self.config['user'],duration=0)
+                    c.reject_incoming(603,'Decline','blacklist');self.history.put_blocked('blocked_call',why,direction='呼入',target=event['caller'],account=self.config['user'],duration=0)
                     self.emit('refresh');self.log(f"已拦截来电 {short_number(event['caller'])}：{why}")
                 elif kind=='incoming':self.begin_call('呼入',event['caller'],c.pending_incoming['request'].get('call-id'));self.status('ringing','有新来电')
                 elif kind in ('cancelled','timeout'):self.finish('对方取消' if kind=='cancelled' else '未接来电')

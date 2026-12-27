@@ -54,7 +54,7 @@ class CallSetup(unittest.TestCase):
         said=lambda:self.snap('1201').get('outcome') or {}
         self.send('1201','dial','1203');self.wait(lambda:said().get('say')=='offline');first=said();self.assertEqual((first['peer'],self.snap('1201')['calls'][0]['id']),('1203',first['id']))
         self.wait(lambda:self.states()==['ready','ready']);self.send('1201','dial','1202');self.wait(lambda:self.states()==['dialing','ringing']);self.send('1202','hangup')
-        self.wait(lambda:said()['say']=='busy');busy=said();self.assertNotEqual(busy['id'],first['id']);self.wait(lambda:self.states()==['ready','ready'])
+        self.wait(lambda:said()['say']=='declined');busy=said();self.assertNotEqual(busy['id'],first['id']);self.wait(lambda:self.states()==['ready','ready'])
         # Nothing is said to a caller who gave up, nor after a conversation.
         self.send('1201','dial','1202');self.wait(lambda:self.states()==['dialing','ringing']);self.send('1201','hangup');self.wait(lambda:self.states()==['ready','ready']);self.assertEqual(said(),busy)
         self.send('1201','dial','1202');self.wait(lambda:self.states()==['dialing','ringing']);self.send('1202','answer');self.wait(lambda:self.states()==['active','active']);self.send('1202','hangup');self.wait(lambda:self.states()==['ready','ready']);self.assertEqual(said(),busy)
@@ -64,6 +64,26 @@ class CallSetup(unittest.TestCase):
         self.assertEqual([f(480,True),f(408,True),outcome(TimeoutError(),True),outcome(TimeoutError(),False),outcome(OSError(),True)],['noanswer','noanswer','noanswer','line','line'])
         raw=Path(__file__).resolve().parents[1]/'app/src/main/res/raw'
         for x in ('busy','declined','noanswer','offline','invalid','denied','line'):self.assertTrue((raw/f'say_{x}.nlrec').is_file(),x)
+    def test_decline_reports_a_reason_to_the_server(self):
+        # The server only knows why a call was not answered if the phone says so (X-LineFacet-Reason).
+        sent=[];c=self.phones['1202'].phone.client;real=c.sock._sock
+        class Spy:
+            def __getattr__(self,n):return getattr(real,n)
+            def sendto(self,data,address):sent.append(bytes(data));return real.sendto(data,address)
+        c.sock._sock=Spy()
+        self.send('1201','dial','1202');self.wait(lambda:self.states()==['dialing','ringing'])
+        self.send('1202','hangup');self.wait(lambda:self.states()==['ready','ready'])
+        final=[p for p in sent if p.startswith(b'SIP/2.0 603')]
+        self.assertTrue(final);self.assertTrue(all(b'\r\nx-linefacet-reason: rejected\r\n' in p.lower() for p in final))
+    def test_missed_call_notice_carries_voicemail_ids(self):
+        c=self.phones['1201'].phone.client;vid='4f0c2a9d5be84d0f9a7c1e2b3d4f5a6b'
+        body='未接来电 1 个：\n13800138000，12月27日 15:58，无人接听，留言 12 秒\n'.encode('utf-8')
+        head=('MESSAGE sip:1201@NexusLink SIP/2.0\r\nVia: SIP/2.0/UDP 127.0.0.1:12345;branch=z9hG4bKvm;rport\r\n'
+              'From: <sip:missed-calls@127.0.0.1>;tag=srv\r\nTo: <sip:1201@NexusLink>\r\nCall-ID: vmnotice1\r\nCSeq: 1 MESSAGE\r\n'
+              'X-LineFacet-Missed: reason=noanswer;time=1798358283;voicemail='+vid+'\r\n'
+              'Content-Type: text/plain; charset=utf-8\r\nContent-Length: '+str(len(body))+'\r\n\r\n').encode('utf-8')
+        c._handle_incoming_request(head+body,(c.server,c.port))
+        msgs=self.phones['1201'].history.every('message');self.assertTrue(msgs);self.assertEqual(msgs[0].get('voicemails'),[vid])
     def test_offline_while_location_is_off(self):
         c=self.phones['1202'].phone.client;sent=[];send=c._transaction;c._transaction=lambda packet,*a,**k:(sent.append(bytes(packet)),send(packet,*a,**k))[1]
         self.send('1201','dial','1202');self.wait(lambda:self.states()==['dialing','ringing'])

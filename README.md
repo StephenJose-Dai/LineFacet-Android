@@ -240,7 +240,7 @@ PYTHONPATH=app/src/main/python python -m unittest discover -s tests -v
 用户同意条款后，应用在每次 SIP 注册（REGISTER）请求中加入一个请求头，供服务端识别设备。没有开关。格式如下，各项的值使用 URL 编码（UTF-8）：
 
 ```text
-X-LineFacet-Device: id=随机UUID;brand=Xiaomi;model=23127PN0CC;os=Android%2015;abi=arm64-v8a;app=26.12.270044
+X-LineFacet-Device: id=随机UUID;brand=Xiaomi;model=23127PN0CC;os=Android%2015;abi=arm64-v8a;app=26.12.270051
 ```
 
 `id` 由系统的 ANDROID_ID 计算得出，卸载重装不变；恢复出厂设置，或换用其他签名密钥编译后会改变。
@@ -274,6 +274,17 @@ adb shell dpm set-device-owner club.daishenghui.linefacet/.Admin
 ## 机构号码表
 
 号码、名称和对应的官方应用编号在 `Brands.java`，每行一个，可自行增减。应用编号是 App Store 页面网址中 `id` 后面的数字，填 0 时显示带底色的文字。标志是各机构的商标，仅用于标明短信和来电的来源。
+
+## 语音留言
+
+底部导航的“留言”页，通过服务端的远程留言接口（HTTP/HTTPS，默认 8766 端口）查看本分机的语音留言。
+
+- 在“留言 > 设置”分项选择：连接方式（HTTP/HTTPS）、服务器地址（留空用登录的 SIP 服务器地址，IP 或域名）、端口（默认 8766，可改）、实时通知方式（WebSocket/SSE）、设备令牌（加密保存）。各项需与电脑端服务端设置一致。
+- 列表、播放（先整段下载到应用私有缓存再播放）、标记已听/未听、删除（按令牌权限显示按钮）。
+- 实时更新可选 WebSocket（ws/wss，内置精简实现，无第三方库）或 SSE；标记和删除走 REST。退到后台时断开，回到前台自动重连并刷新。
+- HTTP 明文模式需要应用允许明文流量（已在清单中开启 `usesCleartextTraffic`），仅建议在局域网或 VPN 内使用。
+- 未接来电通知里的留言编号会解析出来，显示“▶ 收听留言”，点一下直接打开那条录音。
+- 对接细节见服务端文档《远程留言访问：客户端开发文档》。
 
 ## 已知限制
 

@@ -18,6 +18,8 @@ final class Numbers {
     private static String name(String peer){String s=user(peer).replaceAll("[^A-Za-z0-9+.]","_");return s.isEmpty()?"unknown":s.substring(0,Math.min(64,s.length()));}
     /** Police, fire, ambulance, traffic accidents, rescue at sea, coast guard, and 112. */
     static boolean emergency(String peer){return key(peer).matches("110|112|119|120|122|12395|95110");}
+    /** Notifications the server sends from a fixed sender; the user cannot reply to these. */
+    static boolean system(String peer){return user(peer).trim().equalsIgnoreCase("missed-calls");}
     /** The caller withheld the number. */
     static boolean hidden(String peer){return user(peer).trim().toLowerCase(java.util.Locale.ROOT).matches("|anonymous|unknown|unavailable|restricted|private|withheld");}
 }

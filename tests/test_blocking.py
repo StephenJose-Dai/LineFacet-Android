@@ -28,7 +28,7 @@ class Blocked(Pair):
         self.send('1202','block',rules(numbers=['1201']));self.wait(lambda:self.phones['1202'].phone.rules)
         seen=[];self.send('1201','dial','1202')
         self.wait(lambda:seen.append(self.snap('1202')['state']) or self.stored('blocked_call'));self.wait(lambda:self.states()==['ready','ready'])
-        self.assertNotIn('ringing',seen);self.assertEqual(self.snap('1202')['calls'],[]);self.assertEqual(self.stored('blocked_call')[0]['reason'],'黑名单');self.assertIn('正忙',self.snap('1201')['calls'][0]['state'])
+        self.assertNotIn('ringing',seen);self.assertEqual(self.snap('1202')['calls'],[]);self.assertEqual(self.stored('blocked_call')[0]['reason'],'黑名单');self.assertIn('已拒接',self.snap('1201')['calls'][0]['state'])
         self.send('1201','message','1202','你好');self.wait(lambda:self.stored('blocked_message'))
         s=self.snap('1202');self.assertEqual((s['messages'],s['incoming_events']),([],[]));self.assertEqual(self.stored('blocked_message')[0]['text'],'你好')
         # Taken off the list, both arrive again; the sender could not tell the difference for the message.

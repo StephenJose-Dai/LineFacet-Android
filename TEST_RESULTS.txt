@@ -1,4 +1,18 @@
-26.12.270044
+26.12.270051
+Changed: voicemail settings split into scheme/host/port/realtime choices; added a compact WebSocket client (ws/wss) alongside SSE, chosen by setting. Compiled; rendered the call screen (knob centred, track hidden at rest) and voicemail pages. Python: 63 tests still OK (unchanged). Not tested against a live server (WebSocket/SSE, HTTP/HTTPS all need the server).
+New in 26.12.270050:
+Changed: lock-screen knob (gradual green/red by drag, track hidden until dragging, continuous sheen); voicemail base URL defaults to the SIP server host when left blank. Compiled. Previewed the knob states as a composite (animation shows only on device). Python: 63 tests still OK (unchanged). Not tested on a phone.
+New in 26.12.270049:
+Added: parse X-LineFacet-Missed voicemail ids into the message record; a tappable 收听留言 link in the missed-calls conversation opens that voicemail; SSE backs off on 429. Python: Ran 63 tests, OK (new test parses a missed-call MESSAGE). Rendered the missed-call conversation with the link. Not tested against a live voicemail server.
+New in 26.12.270048:
+Added: remote voicemail (Voicemail REST client over HTTP/HTTPS, SSE live updates, VoicemailPage list/play/mark/delete, new bottom-nav tab, cleartext allowed). Compiled; rendered the list, the unconfigured state and the 6-tab nav. Python: 61 tests still OK (unchanged). Not tested against a live voicemail server (no server here).
+New in 26.12.270047:
+Changed: incoming rejections carry X-LineFacet-Reason (603 rejected / 603 blacklist / 486 busy); the missed-calls sender shows as 未接来电 with no reply box or call button. Python: Ran 61 tests, OK (new test checks the reason header is sent). Not tested on a phone.
+New in 26.12.270046:
+Changed: reverted 603 decline (back to 486); warm up the voice-audio path on dial so the first failed call also announces. Python: Ran 59 tests, OK. Not tested on a phone: whether the first-call announcement now plays.
+New in 26.12.270045:
+Changed: round send button, dialer number long-press-to-paste (no edit dialog), About page hides URLs, decline sends 603. Python: Ran 59 tests, OK (decline now announces as "declined"). Rendered send button and About page, checked by eye. Not tested on a phone: paste, the 603 announcement heard by the caller.
+New in 26.12.270044:
 Changed only: knob icon padding (phone icon slightly larger). Compiled; the real vector icon rendered and composited into the preview to confirm it shows. Python: Ran 59 tests, OK (unchanged).
 New in 26.12.270043:
 Changed only: lock-screen slider look (removed text labels, more transparent track). Compiled; rendered and checked by eye. Python: Ran 59 tests, OK (unchanged).

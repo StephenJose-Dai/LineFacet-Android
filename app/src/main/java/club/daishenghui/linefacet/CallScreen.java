@@ -26,21 +26,50 @@ final class CallScreen extends LinearLayout {
     }
     /** Lock-screen style like iPhone: a frosted track with one round knob (phone icon); slide right to answer, left to decline. */
     private final class LockSlide extends FrameLayout {
-        final Disc knob;private final Runnable answer,decline;private float from,travel;private int armed;private long done;
+        private final Knob knob;private float trackAlpha;
         LockSlide(Context c,int size,Runnable answer,Runnable decline){
-            super(c);this.answer=answer;this.decline=decline;setClipChildren(false);setContentDescription("来电，向右滑接听，向左滑拒接");
-            GradientDrawable track=new GradientDrawable();track.setColor(0x1affffff);track.setCornerRadius(dp(50));track.setStroke(dp(1),0x33ffffff);setBackground(track);
-            knob=new Disc(c){@Override public boolean onTouchEvent(MotionEvent e){return drag(e);}};knob.setImageResource(R.drawable.ic_call_answer);knob.setScaleType(ImageView.ScaleType.CENTER_INSIDE);int pad=dp(size*.24f);knob.setPadding(pad,pad,pad,pad);knob.setBackground(circle(0xffffffff));knob.setColorFilter(GREEN);knob.setElevation(dp(4));knob.setContentDescription("来电");knob.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            super(c);setClipChildren(false);setWillNotDraw(false);setContentDescription("来电，向右滑接听，向左滑拒接");
+            knob=new Knob(c,answer,decline);
             FrameLayout.LayoutParams k=new FrameLayout.LayoutParams(dp(size),dp(size));k.gravity=Gravity.CENTER;addView(knob,k);
         }
-        private boolean drag(MotionEvent e){
-            int a=e.getActionMasked();
-            if(a==MotionEvent.ACTION_DOWN){from=e.getRawX();armed=0;travel=Math.max(1,(getWidth()-knob.getWidth())/2f-dp(6));knob.animate().cancel();}
-            else if(a==MotionEvent.ACTION_MOVE){float m=Math.max(-travel,Math.min(travel,e.getRawX()-from));knob.setTranslationX(m);int now=m>=travel*.9f?1:m<=-travel*.9f?-1:0;if(now!=armed){armed=now;knob.setBackground(circle(now>0?GREEN:now<0?RED:0xffffffff));knob.setColorFilter(now==0?GREEN:Color.WHITE);if(now!=0)knob.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);}}
-            else if(a==MotionEvent.ACTION_UP||a==MotionEvent.ACTION_CANCEL){int go=a==MotionEvent.ACTION_UP?armed:0;armed=0;knob.setBackground(circle(0xffffffff));knob.setColorFilter(GREEN);knob.animate().translationX(0).setDuration(180).start();if(go!=0&&now()-done>=3000){done=now();(go>0?answer:decline).run();}}
+        /** The track is invisible at rest and fades in only while dragging. */
+        void trackAlpha(float f){f=Math.max(0,Math.min(1,f));if(f!=trackAlpha){trackAlpha=f;invalidate();}}
+        @Override protected void onDraw(android.graphics.Canvas canvas){
+            if(trackAlpha<=.01f)return;float w=getWidth(),h=getHeight(),r=h/2f;android.graphics.Paint p=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            p.setColor(((int)(0x40*trackAlpha)<<24)|0xffffff);canvas.drawRoundRect(0,0,w,h,r,r,p);
+            p.setStyle(android.graphics.Paint.Style.STROKE);p.setStrokeWidth(dp(1));p.setColor(((int)(0x55*trackAlpha)<<24)|0xffffff);canvas.drawRoundRect(dp(.5f),dp(.5f),w-dp(.5f),h-dp(.5f),r,r,p);
+        }
+    }
+    /** The round handle: colour grows green (right) or red (left) with the drag, with a continuous iPhone-like sheen. */
+    private final class Knob extends View {
+        private final Runnable answer,decline;private final android.graphics.drawable.Drawable icon;
+        private final android.graphics.Paint fill=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG),sheen=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private float from,travel,pos;private int armed;private long done;
+        Knob(Context c,Runnable answer,Runnable decline){
+            super(c);this.answer=answer;this.decline=decline;icon=c.getDrawable(R.drawable.ic_call_answer);
+            setLayerType(LAYER_TYPE_SOFTWARE,null);setClickable(true);setContentDescription("来电");setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+        @Override protected void onDraw(android.graphics.Canvas c){
+            float w=getWidth(),h=getHeight(),r=Math.min(w,h)/2f-dp(3),cx=w/2,cy=h/2;
+            float f=travel>0?Math.min(1,Math.abs(pos)/travel):0;int col=blend(0xffffffff,pos>0?GREEN:pos<0?RED:0xffffffff,f);
+            fill.setStyle(android.graphics.Paint.Style.FILL);fill.setColor(col);fill.setShadowLayer(dp(5),0,dp(2),0x55000000);c.drawCircle(cx,cy,r,fill);fill.clearShadowLayer();
+            int save=c.save();android.graphics.Path clip=new android.graphics.Path();clip.addCircle(cx,cy,r,android.graphics.Path.Direction.CW);c.clipPath(clip);
+            float t=now()%1500/1500f,gx=cx+(-1.3f+2.6f*t)*r,band=r*.6f;
+            sheen.setShader(new android.graphics.LinearGradient(gx-band,cy-r,gx+band,cy+r,new int[]{0x00ffffff,0x70ffffff,0x00ffffff},new float[]{0,.5f,1},android.graphics.Shader.TileMode.CLAMP));
+            c.drawCircle(cx,cy,r,sheen);c.restoreToCount(save);
+            if(icon!=null){icon.setTint(blend(GREEN,Color.WHITE,f));int s=(int)r;icon.setBounds((int)(cx-s/2),(int)(cy-s/2),(int)(cx+s/2),(int)(cy+s/2));icon.draw(c);}
+            if(isShown()&&isAttachedToWindow())postInvalidateDelayed(40);
+        }
+        @Override public boolean onTouchEvent(MotionEvent e){
+            int a=e.getActionMasked();LockSlide host=(LockSlide)getParent();
+            if(a==MotionEvent.ACTION_DOWN){from=e.getRawX();armed=0;travel=Math.max(1,(host.getWidth()-getWidth())/2f-dp(6));animate().cancel();}
+            else if(a==MotionEvent.ACTION_MOVE){pos=Math.max(-travel,Math.min(travel,e.getRawX()-from));setTranslationX(pos);host.trackAlpha(Math.abs(pos)/travel*1.3f);int now=pos>=travel*.9f?1:pos<=-travel*.9f?-1:0;if(now!=armed){armed=now;if(now!=0)performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);}invalidate();}
+            else if(a==MotionEvent.ACTION_UP||a==MotionEvent.ACTION_CANCEL){int go=a==MotionEvent.ACTION_UP?armed:0;armed=0;pos=0;host.trackAlpha(0);animate().translationX(0).setDuration(180).start();invalidate();if(go!=0&&now()-done>=3000){done=now();(go>0?answer:decline).run();}}
             return true;
         }
     }
+    /** Blend two ARGB colours, f from 0 (a) to 1 (b). */
+    private static int blend(int a,int b,float f){f=Math.max(0,Math.min(1,f));int aa=a>>>24,ar=(a>>16)&255,ag=(a>>8)&255,ab=a&255;int d=(int)(aa+((b>>>24)-aa)*f)<<24|(int)(ar+(((b>>16)&255)-ar)*f)<<16|(int)(ag+(((b>>8)&255)-ag)*f)<<8|(int)(ab+((b&255)-ab)*f);return d;}
     private final Host host;private final Avatars.Badge avatar;private final TextView name,number,status,note;private final TextView digits;
     private final LinearLayout grid,keys;private final FrameLayout panel;private final Round mute,pad,speaker,record,hold,hide,hangup;private final LinearLayout ends,tapRing;private final LockSlide lockRing;
     private boolean muted,recording,held;private int barHeight;

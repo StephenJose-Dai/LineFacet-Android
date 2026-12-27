@@ -621,7 +621,7 @@ class SipClient:
             self._registrar_ips = {x[4][0] for x in socket.getaddrinfo(self.server, self.port, self._signal_family(), socket.SOCK_DGRAM)}
         return peer[0] in self._registrar_ips and peer[1] == self.port
 
-    def _incoming_response(self, request, peer, code, reason, tag, body=b''):
+    def _incoming_response(self, request, peer, code, reason, tag, body=b'', extra=()):
         from .sip_server import Message
         headers = [(k,v) for k,v in request.headers if k in ('via','from','call-id','cseq','record-route')]
         to = request.get('to')
@@ -629,6 +629,7 @@ class SipClient:
         headers.append(('to',to))
         if body:
             headers.extend([('contact',f'<sip:{self.username}@{hostport(self.local_host,self.local_port)};transport={self.transport.lower()}>'),('content-type','application/sdp')])
+        headers.extend(extra)
         packet = Message(f'SIP/2.0 {code} {reason}',headers,body).wire()
         self.sock.sendto(packet,peer)
         return packet
@@ -637,10 +638,10 @@ class SipClient:
         from .sip_server import tag, branch
         return (peer,request.get('call-id'),request.get('cseq').split()[0],tag(request.get('from')),branch(request))
 
-    def _finish_invite(self, code, reason, body=b''):
+    def _finish_invite(self, code, reason, body=b'', extra=()):
         p = self.pending_incoming
         if not p: raise RuntimeError('没有等待接听的 SIP 来电')
-        packet = self._incoming_response(p['request'],p['peer'],code,reason,p['tag'],body)
+        packet = self._incoming_response(p['request'],p['peer'],code,reason,p['tag'],body,extra)
         if len(self.incoming_finals)>=128:self.incoming_finals.pop(next(iter(self.incoming_finals)))
         self.incoming_finals[p['key']] = (time.monotonic()+64,packet)
         self.pending_incoming = None
@@ -669,8 +670,10 @@ class SipClient:
             archive=self.communication_archive
             if archive is None:
                 self._incoming_response(req,peer,501,'Not Implemented','');return None
+            # Voicemail ids from the server's missed-call notice (X-LineFacet-Missed, one per missed call).
+            vms=[m.group(1) for k,v in req.headers if k=='x-linefacet-missed' for m in [re.search(r'voicemail=([0-9a-f]{32})',v)] if m]
             try:
-                aid=archive.begin('MESSAGE',req.get('call-id'),self.username,sender,self.username,peer=str(peer[0]),route=f'{self.server}:{self.port}',body=req.body,content_type=req.get('content-type'),sequence=req.get('cseq'),direction='呼入')
+                aid=archive.begin('MESSAGE',req.get('call-id'),self.username,sender,self.username,peer=str(peer[0]),route=f'{self.server}:{self.port}',body=req.body,content_type=req.get('content-type'),sequence=req.get('cseq'),direction='呼入',voicemails=vms)
                 archive.response(aid,200)
             except Exception:
                 self._incoming_response(req,peer,500,'Archive Unavailable','');return None
@@ -686,7 +689,7 @@ class SipClient:
             if d and req.get('call-id')==d['call_id']:
                 return self._handle_reinvite(req,peer,key,int(seq),d)
             if p or d:
-                self._incoming_response(req,peer,486,'Busy Here',secrets.token_hex(8));return None
+                self._incoming_response(req,peer,486,'Busy Here',secrets.token_hex(8),extra=[('x-linefacet-reason','busy')]);return None
             try:
                 if user(target)!=self.username:raise ValueError('被叫不匹配')
                 if tag(req.get('to')) or not tag(req.get('from')):raise ValueError('对话标识无效')
@@ -925,8 +928,9 @@ class SipClient:
         if self._trusted_peer(peer):self.last_heard=time.monotonic()
         return self._handle_incoming_request(data,peer)
 
-    def reject_incoming(self):
-        self._finish_invite(486,'Busy Here')
+    def reject_incoming(self, code=486, reason='Busy Here', note=''):
+        """note -> X-LineFacet-Reason, so the server's missed-call message can tell rejected from blacklist etc."""
+        self._finish_invite(code, reason, extra=[('x-linefacet-reason', note)] if note else ())
 
     def answer_incoming(self, local_rtp_port, *, video_port=None):
         from .sip_server import tag

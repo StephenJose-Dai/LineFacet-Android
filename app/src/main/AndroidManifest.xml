@@ -25,7 +25,8 @@
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-feature android:name="android.hardware.location.gps" android:required="false" />
-    <application android:name=".App" android:label="LineFacet" android:icon="@drawable/ic_linefacet" android:theme="@style/AppTheme" android:allowBackup="false" android:supportsRtl="true">
+    <!-- usesCleartextTraffic: the voicemail server may run over plain HTTP on a LAN or VPN (see Voicemail.java) -->
+    <application android:name=".App" android:label="LineFacet" android:icon="@drawable/ic_linefacet" android:theme="@style/AppTheme" android:allowBackup="false" android:supportsRtl="true" android:usesCleartextTraffic="true">
         <activity android:name=".MainActivity" android:exported="true" android:resizeableActivity="true" android:windowSoftInputMode="adjustResize">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
         </activity>
