@@ -176,6 +176,7 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 ### 测试
 
 ```bash
+pip install cryptography
 PYTHONPATH=app/src/main/python python -m unittest discover -s tests -v
 ```
 
