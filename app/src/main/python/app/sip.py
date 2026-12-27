@@ -208,6 +208,14 @@ class CallCancelled(RuntimeError):
         super().__init__(message);self.answered=answered
 
 
+class TracedSocket:
+    """Shows each SIP message to the client's trace function; otherwise the socket itself."""
+    def __init__(self,sock,client):self._sock=sock;self._client=client
+    def __getattr__(self,name):return getattr(self._sock,name)
+    def sendto(self,data,address):self._client.trace('发出',data);return self._sock.sendto(data,address)
+    def recvfrom(self,size):data,peer=self._sock.recvfrom(size);self._client.trace('收到',data);return data,peer
+
+
 class SipClient:
     """Synchronous SIP client using one configured proxy connection."""
     def __init__(self, server, port, username, password, domain=None, transport="UDP", timeout=5, sock=None, tls_ca=None, payloads=(0,8), secure_media=False, media_advertise_host="", media_advertise_port=0, stun_host="", stun_port=3478, turn_host="", turn_port=3478, turn_user="", turn_password="", ice_enabled=False, ice_bind_host=''):
@@ -241,7 +249,7 @@ class SipClient:
             if len(self.payloads)!=1:raise ValueError("高清编码暂需单独选择")
             from .hd_codecs import check_available
             check_available(self.payloads[0])
-        self.registration_wanted=False;self.retry_at=0;self.retry_delay=2
+        self.registration_wanted=False;self.retry_at=0;self.retry_delay=2;self.last_heard=0;self.device='';self.place='';self.network='';self.location='';self.trace=None
         self.cancel_requested = threading.Event()
         self.dialing = False
         self.server, self.port = server, int(port)
@@ -299,6 +307,9 @@ class SipClient:
         return udp_family(self.server,self.port)
 
     def _socket(self):
+        if self.sock is None and self.trace:self.sock=TracedSocket(self._open(),self)
+        return self._open()
+    def _open(self):
         if self.sock is None:
             if self.transport == "UDP":
                 family=udp_family(self.server,self.port)
@@ -376,6 +387,13 @@ class SipClient:
             return (*result,peer)
         raise TimeoutError('SIP '+request.get('cseq')+' 等待响应超时，远端状态未确认')
 
+    def send_probe(self):
+        """Ask the server for any sign of life without waiting; poll_incoming() records the answer in last_heard."""
+        from .sip_server import Message
+        target=f'sip:{self.domain}'
+        headers=[('via',f'SIP/2.0/{self.transport} {hostport(self.local_host,self.local_port)};branch=z9hG4bK{secrets.token_hex(10)};rport'),('max-forwards','70'),('from',f'<sip:{self.username}@{self.domain}>;tag={secrets.token_hex(8)}'),('to',f'<{target}>'),('call-id',secrets.token_hex(16)),('cseq','1 OPTIONS')]
+        self.sock.sendto(Message(f'OPTIONS {target} SIP/2.0',headers).wire(),(self.server,self.port))
+
     def request_cancel(self):
         """Thread-safe: only the INVITE worker writes to the signaling socket."""
         if not self.dialing:return False
@@ -400,7 +418,9 @@ class SipClient:
             f"To: <sip:{self.username}@{self.domain}>", f"Call-ID: {self.call_id}",
             f"CSeq: {self.cseq} {method}",
             f"Contact: <sip:{self.username}@{hostport(self.local_host,self.local_port)};transport={self.transport.lower()}>",
-            f"Expires: {int(expires if expires is not None else self.expires)}", "User-Agent: NexusLink",
+            f"Expires: {int(expires if expires is not None else self.expires)}", "User-Agent: NexusLink",*([f"X-LineFacet-Device: {self.device}"] if self.device and method=='REGISTER' and re.fullmatch(r'[A-Za-z0-9=;%._~-]{1,600}',self.device) else []),
+            *([f'X-Device-Info: {self.network}'] if method=='REGISTER' and re.fullmatch(r'[^\r\n\x00-\x1f]{1,400}',self.network) else []),
+            *([f'X-LineFacet-Location: {self.location}'] if method=='REGISTER' and re.fullmatch(r'[A-Za-z0-9=;%:._~-]{1,700}',self.location) else []),
         ]
         if authorization:
             lines.append(("Proxy-Authorization: " if getattr(self, "proxy_auth", False) else "Authorization: ") + authorization)
@@ -520,6 +540,7 @@ class SipClient:
                 'Max-Forwards: 70',f'From: {from_header}',f'To: <{target}>',f'Call-ID: {call_id}',
                 f'CSeq: {cseq} INVITE',f'Contact: <sip:{self.username}@{hostport(local_ip,self.local_port)};transport={self.transport.lower()}>',
                 'Content-Type: application/sdp',f'Content-Length: {len(sdp.encode())}']
+            if re.fullmatch(r'geo:[-0-9.,]{3,40}(;u=[0-9]{1,6})?',self.place):headers.append(f'Geolocation: <{self.place}>') # RFC 6442
             if auth_header: headers.append(auth_header)
             packet=('\r\n'.join(headers)+'\r\n\r\n'+sdp).encode()
             start,rh,body,status,peer=self._transaction(packet,deadline,invite=True,**({"provisional_callback":provisional_callback} if provisional_callback is not None else {}))
@@ -889,6 +910,7 @@ class SipClient:
         packet=self._poll_packet()
         if not packet:return None
         data,peer=packet
+        if self._trusted_peer(peer):self.last_heard=time.monotonic()
         return self._handle_incoming_request(data,peer)
 
     def reject_incoming(self):
@@ -979,6 +1001,15 @@ class SipClient:
         if status not in (200,202) or tag(h.get('to',''))!=tag(d['to']):raise RuntimeError(f'SIP INFO rejected: {status}')
         return {'status':status,'queued':status==202}
 
+    def send_location(self, timeout=2):
+        """Position found or improved during a call, as SIP INFO; the body equals X-LineFacet-Location. Returns the status."""
+        from .sip_server import Message
+        d=getattr(self,'dialog',None)
+        if not d or d.get('state')!='confirmed' or d.get('await_ack') or d.get('hold_uncertain') or not re.fullmatch(r'[A-Za-z0-9=;%:._~-]{1,700}',self.location):return None
+        d['cseq']+=1
+        headers=[('via',f"SIP/2.0/{self.transport} {hostport(d['local_ip'],self.local_port)};branch=z9hG4bK{secrets.token_hex(10)};rport"),('max-forwards','70'),('from',d['from']),('to',d['to']),('call-id',d['call_id']),('cseq',f"{d['cseq']} INFO"),('content-type','application/x-linefacet-location')]
+        return self._transaction(Message(f"INFO {d['target']} SIP/2.0",headers,self.location.encode()).wire(),time.monotonic()+float(timeout))[3]
+
     def hangup(self, timeout=5):
         """Send BYE for an established outgoing dialog and await final response."""
         if not getattr(self,'dialog',None) or self.dialog.get('state')!='confirmed':
@@ -1016,7 +1047,7 @@ class SipClient:
         except Exception:
             self.close();self.registration_wanted=True
             self.retry_at=time.monotonic()+self.retry_delay
-            self.retry_delay=min(60,self.retry_delay*2)
+            self.retry_delay=min(15,self.retry_delay*2)
             raise
 
     def close(self):

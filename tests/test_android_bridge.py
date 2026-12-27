@@ -1,6 +1,7 @@
-import json, tempfile, time, unittest, wave
+import io, json, tempfile, time, unittest, wave
 from pathlib import Path
-from android_phone import Bridge
+from app.recorder import decrypt_recording
+from fakes import Bridge, KEY
 from app.sip_server import Registrar, SipServer
 
 class FakePcm:
@@ -51,8 +52,8 @@ class BridgeIntegration(unittest.TestCase):
                 send(a,'hangup');wait(lambda:all(snap(x)['state']=='ready' for x in bridges))
                 for x in bridges:
                     row=snap(x)['calls'][0];self.assertTrue(row['end']);self.assertTrue(row['call_id'])
-                    for name in ('uplink.wav','downlink.wav'):
-                        with wave.open(str(Path(row['recording'])/name),'rb') as w:self.assertGreater(w.getnframes(),0);self.assertEqual(w.getframerate(),8000)
+                    for side in ('uplink','downlink'):
+                        with wave.open(io.BytesIO(decrypt_recording(Path(row['recording'])/f'{side}.wav.nlrec',KEY)),'rb') as w:self.assertGreater(w.getnframes(),0);self.assertEqual(w.getframerate(),8000)
             finally:
                 for x in bridges:x.shutdown()
                 srv.stop()

@@ -1,7 +1,7 @@
 """Extension-to-extension calls: choices made while it is still ringing, and readable failures."""
 import json, tempfile, time, unittest
 from pathlib import Path
-from android_phone import Bridge
+from fakes import Bridge
 from app.sip_server import Registrar, SipServer
 from client import call_failure
 from test_android_bridge import FakePcm
@@ -27,6 +27,37 @@ class CallSetup(unittest.TestCase):
             if pred():return
             time.sleep(.03)
         self.fail(str([self.snap(u) for u in self.phones]))
+    def test_position_is_sent_only_when_given_and_logs_hold_no_secrets(self):
+        lines=[];self.phones['1201'].log=lambda level,text:lines.append((level,text));sent=[]
+        sock=self.phones['1201'].phone.client.sock;real=sock._sock
+        class Spy:
+            def __getattr__(self,n):return getattr(real,n)
+            def sendto(self,data,address):sent.append(bytes(data));return real.sendto(data,address)
+        sock._sock=Spy()
+        def call(*args):
+            sent.clear();self.send('1201','dial','1202',*args);self.wait(lambda:self.states()==['dialing','ringing']);self.send('1202','answer');self.wait(lambda:self.states()==['active','active'])
+            self.send('1201','dtmf','7');time.sleep(.2);self.send('1201','hangup');self.wait(lambda:self.states()==['ready','ready']);return [x for x in sent if x.startswith(b'INVITE')]
+        invites=call('geo:31.205120,121.590340;u=8');self.assertTrue(invites);self.assertTrue(all(b'\r\nGeolocation: <geo:31.205120,121.590340;u=8>\r\n' in x for x in invites))
+        for bad in ((),('geo:1,2>\r\nEvil: 1',)):self.assertFalse(any(b'Geolocation' in x or b'Evil' in x for x in call(*bad)))
+        text='\n'.join(t for _,t in lines);self.assertIn('INVITE sip:1202',text);self.assertIn(('info','状态 ready → dialing：正在拨号'),lines);self.assertNotIn('Digest',text);self.assertNotIn('按键 7',text)
+    def test_offline_while_location_is_off(self):
+        c=self.phones['1202'].phone.client;sent=[];send=c._transaction;c._transaction=lambda packet,*a,**k:(sent.append(bytes(packet)),send(packet,*a,**k))[1]
+        self.send('1201','dial','1202');self.wait(lambda:self.states()==['dialing','ringing'])
+        config=dict(self.phones['1202'].phone.config);self.send('1202','report','','state=off',False);self.send('1202','disconnect') # as PhoneService.checkLocation()
+        self.wait(lambda:self.states()==['ready','offline']);self.assertIn(b'Expires: 0',sent[-1]);self.assertIn(b'X-LineFacet-Location: state=off',sent[-1])
+        calls=len(self.snap('1202')['calls']);self.send('1201','dial','1202');self.wait(lambda:self.states()==['ready','offline'] and '失败' in self.snap('1201')['calls'][0]['state'])
+        self.send('1201','message','1202','x','r1');self.wait(lambda:self.snap('1201').get('message_result'));self.assertFalse(self.snap('1201')['message_result']['ok'])
+        s=self.snap('1202');self.assertEqual((len(s['calls']),s['messages']),(calls,[]))
+        self.send('1202','connect',config);self.wait(lambda:self.states()==['ready','ready']);self.send('1201','dial','1202');self.wait(lambda:self.states()==['dialing','ringing']);self.send('1201','hangup');self.wait(lambda:self.states()==['ready','ready'])
+    def test_position_during_a_call(self):
+        c=self.phones['1201'].phone.client;self.send('1201','dial','1202');self.wait(lambda:self.states()==['dialing','ringing']);self.send('1202','answer');self.wait(lambda:self.states()==['active','active'])
+        self.assertEqual(c.send_location(),None) # nothing to send yet
+        sent=[];send=c._transaction;c._transaction=lambda packet,*a,**k:(sent.append(bytes(packet)),send(packet,*a,**k))[1]
+        self.send('1201','report','','state=searching',False);time.sleep(.2);self.assertEqual(sent,[])
+        self.send('1201','report','','state=on;lat=1.000000;lon=2.000000',True);self.wait(lambda:len(sent)==1);self.assertTrue(sent[0].startswith(b'INFO '));self.assertTrue(sent[0].endswith(b'\r\n\r\nstate=on;lat=1.000000;lon=2.000000'))
+        time.sleep(.3);self.send('1201','report','','state=off',True);time.sleep(.3);self.assertEqual(len(sent),1) # this server answers 405: not asked again
+        c._transaction=lambda *a,**k:(None,{},b'',200,None);self.phones['1201'].phone.location_refused=None;self.send('1201','report','','state=off',True);time.sleep(.2);self.assertIsNone(self.phones['1201'].phone.location_refused);c._transaction=send
+        self.assertEqual(self.states(),['active','active']);self.send('1201','hangup');self.wait(lambda:self.states()==['ready','ready'])
     def test_mute_and_record_before_answer(self):
         self.send('1201','dial','1202');self.wait(lambda:self.states()==['dialing','ringing'])
         self.assertEqual(self.snap('1202')['peer'].split('@')[0].replace('sip:',''),'1201')
@@ -43,6 +74,19 @@ class CallSetup(unittest.TestCase):
         self.send('1201','dial','1202');self.wait(lambda:self.states()==['dialing','ringing'])
         s=self.snap('1201');self.assertFalse(s['muted'] or s['recording'])
         self.send('1201','hangup');self.wait(lambda:self.states()==['ready','ready'])
+    def test_waiting_tone_while_ringing(self):
+        self.assertFalse(self.snap('1201')['ringback'])
+        self.send('1201','dial','1202');self.wait(lambda:self.snap('1201')['ringback'])
+        self.assertFalse(self.snap('1202')['ringback']) # the called phone plays its ringtone instead
+        # The line's own ringback music takes over, also through its pauses, and ours returns when it ends.
+        phone=self.phones['1201'].phone
+        class Early:heard_at=time.monotonic()
+        real,phone.early=phone.early,Early;self.assertFalse(self.snap('1201')['ringback'])
+        Early.heard_at=time.monotonic()-4.5;self.assertFalse(self.snap('1201')['ringback'])
+        Early.heard_at=time.monotonic()-7;self.assertTrue(self.snap('1201')['ringback']);phone.early=real
+        self.send('1202','answer');self.wait(lambda:self.states()==['active','active']);self.assertFalse(self.snap('1201')['ringback'])
+        self.send('1201','hangup');self.wait(lambda:self.states()==['ready','ready'])
+        self.send('1201','dial','1202');self.wait(lambda:self.snap('1201')['ringback']);self.send('1201','hangup');self.wait(lambda:self.states()==['ready','ready']);self.assertFalse(self.snap('1201')['ringback'])
     def test_failures_are_readable(self):
         self.send('1201','dial','1203');self.wait(lambda:'呼叫失败' in self.snap('1201')['detail'] and self.snap('1201')['state']=='ready')
         self.assertIn('对方未注册',self.snap('1201')['detail']);self.assertIn('480',self.snap('1201')['calls'][0]['state'])

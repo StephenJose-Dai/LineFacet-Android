@@ -5,13 +5,14 @@ import queue
 import select
 import struct
 import threading
+import time
 from .sip import parse_sdp_audio, parse_rtp, mulaw_to_linear, alaw_to_linear
 from .rtp_buffer import ReorderBuffer
 
 class EarlyPlayback:
     def __init__(self, reservation, output_device, payloads, *, backend=None, pcm_sink=None):
         self.reservation=reservation;self.device=output_device;self.payloads=tuple(p for p in payloads if p in (0,8));self.backend=backend;self.pcm_sink=pcm_sink
-        self.stop=threading.Event();self.thread=None;self.stream=None;self.remote=None;self.tag=None;self.signature=None;self.error=None;self.frames=queue.Queue(20);self.remainder=b'';self.bytes_received=0
+        self.stop=threading.Event();self.thread=None;self.stream=None;self.remote=None;self.tag=None;self.signature=None;self.error=None;self.frames=queue.Queue(20);self.remainder=b'';self.bytes_received=0;self.heard_at=None
 
     def response(self,status,headers,body,peer):
         if status>=200:
@@ -51,7 +52,8 @@ class EarlyPlayback:
                             m=parse_rtp(raw,self.allowed)
                             if 0<len(m['payload'])<=1600:
                                 decode=mulaw_to_linear if m['payload_type']==0 else alaw_to_linear
-                                pcm=struct.pack('<'+'h'*len(m['payload']),*(decode(v) for v in m['payload']))
+                                values=[decode(v) for v in m['payload']];pcm=struct.pack('<'+'h'*len(values),*values)
+                                if max(values)-min(values)>600:self.heard_at=time.monotonic() # not just silence
                                 if buf.push(pcm,m):self.bytes_received+=len(pcm)
                         except ValueError:pass
                 for pcm in buf.drain():

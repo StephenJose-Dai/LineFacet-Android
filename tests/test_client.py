@@ -1,5 +1,7 @@
-import pathlib,queue,tempfile,time,unittest,wave,subprocess,shutil
-from client import History,Phone
+import io,pathlib,queue,tempfile,time,unittest,wave,subprocess,shutil
+from client import Phone
+from app.recorder import decrypt_recording
+from fakes import History,KEY
 from app.sip_server import Registrar,SipServer
 
 class FakeStream:
@@ -48,7 +50,7 @@ class Integration(unittest.TestCase):
                 for p in phones:
                     row=p.history.rows('call')[0];self.assertTrue(row['end']);self.assertTrue(row['call_id'])
                     for n in ('uplink','downlink'):
-                        with wave.open(str(pathlib.Path(row['recording'])/(n+'.wav')),'rb') as w:self.assertGreater(w.getnframes(),0);self.assertEqual(w.getframerate(),8000)
+                        with wave.open(io.BytesIO(decrypt_recording(pathlib.Path(row['recording'])/f'{n}.wav.nlrec',KEY)),'rb') as w:self.assertGreater(w.getnframes(),0);self.assertEqual(w.getframerate(),8000)
                 a.submit('dial','101');self.wait(lambda:b.state=='ringing',phones);b.submit('hangup');self.wait(lambda:all(p.state=='ready' for p in phones),phones)
                 a.submit('dial','101');self.wait(lambda:b.state=='ringing',phones);a.submit('hangup');self.wait(lambda:all(p.state=='ready' for p in phones),phones)
                 b.submit('message','100','回复');self.wait(lambda:any(r['text']=='回复' for r in a.history.rows('message')),phones)

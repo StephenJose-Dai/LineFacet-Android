@@ -8,7 +8,7 @@ def updateMirrors = file("$rootDir/update-mirrors.txt").readLines('UTF-8').colle
 // Must match version_code() in tools/release.py and UpdateInfo.code().
 def versionCodeOf = { String v ->
     def m = v =~ /^[Vv]?(\d{2})\.(\d{1,2})\.(\d{1,6})(?:-[A-Za-z0-9]+)?$/
-    if (!m.matches() || !((m.group(2) as int) in 1..12)) throw new GradleException("版本号格式应为 年.月.编号，例如 26.12.262316，当前为：$v")
+    if (!m.matches() || !((m.group(2) as int) in 1..12)) throw new GradleException("版本号格式应为 年.月.编号，例如 26.12.270026，当前为：$v")
     return ((m.group(1) as int) * 12 + (m.group(2) as int)) * 1000000 + (m.group(3) as int)
 }
 if (updateRepo && !(updateRepo ==~ /[A-Za-z0-9-]+\/[A-Za-z0-9._-]+/)) throw new GradleException("updateRepo 格式应为 用户名/仓库名")
@@ -21,6 +21,9 @@ def keystorePassword = System.getenv('RELEASE_KEYSTORE_PASSWORD')
 android {
     namespace 'club.daishenghui.linefacet'
     compileSdk 35
+    ndkVersion '27.0.12077973'
+    // MP3 encoder for recordings (src/main/cpp).
+    externalNativeBuild { cmake { path 'src/main/cpp/CMakeLists.txt'; version '3.22.1' } }
     buildFeatures { buildConfig true }
     defaultConfig {
         applicationId 'club.daishenghui.linefacet'

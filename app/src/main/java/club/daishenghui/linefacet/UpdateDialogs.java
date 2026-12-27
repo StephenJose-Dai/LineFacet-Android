@@ -49,7 +49,7 @@ final class UpdateDialogs {
         LinearLayout box=new LinearLayout(activity);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(dp(24),dp(14),dp(24),dp(4));
         bar=new ProgressBar(activity,null,android.R.attr.progressBarStyleHorizontal);bar.setMax(1000);amount=new TextView(activity);amount.setTextSize(16);amount.setTextColor(0xff202445);speed=new TextView(activity);speed.setTextSize(14);speed.setTextColor(0xff666b8c);
         box.addView(bar,new LinearLayout.LayoutParams(-1,dp(24)));box.addView(amount);box.addView(speed);UpdateInfo i=AppUpdater.current;
-        AlertDialog d=new AlertDialog.Builder(activity).setTitle("正在下载 "+(i==null?"新版本":i.version)).setView(box).setNegativeButton("取消下载",(x,w)->AppUpdater.cancel()).setPositiveButton("后台下载",(x,w)->{hidden=true;Toast.makeText(activity,"下载完成后会打开安装界面，进度可在设置中查看",Toast.LENGTH_LONG).show();}).create();
+        AlertDialog d=new AlertDialog.Builder(activity).setTitle("正在下载 "+(i==null?"新版本":i.version)).setView(box).setNegativeButton("取消下载",(x,w)->AppUpdater.cancel()).setPositiveButton("后台下载",(x,w)->{hidden=true;Toast.makeText(activity,"下载完成后会打开安装界面，进度可在关于中查看",Toast.LENGTH_LONG).show();}).create();
         d.setCanceledOnTouchOutside(false);d.setOnCancelListener(x->hidden=true);show(AppUpdater.DOWNLOADING,d);progress();
     }
     private void progress(){

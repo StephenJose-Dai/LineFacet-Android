@@ -5,7 +5,7 @@ import org.json.JSONObject;import java.util.*;
 /** Full-screen view for a ringing, outgoing or connected call. Shows state only; actions go to the host. */
 final class CallScreen extends LinearLayout {
     interface Host {void command(String name,Object... args);boolean toggleSpeaker();void key(String key);void minimize();}
-    private static final int ACTIVE=0xffffffff,IDLE=0x30ffffff,DARK=0xff2b2163,SOFT=0xffcfc9f5,GREEN=0xff19b967,RED=0xffe5484d;
+    private static final int ACTIVE=0xffffffff,IDLE=0x40ffffff,DARK=0xff2b2163,SOFT=0xffcfc9f5,GREEN=0xff19b967,RED=0xffe5484d;
     /** Kept across rotation; cleared when a new call starts. */
     private static boolean keypad;private static final StringBuilder sent=new StringBuilder();
     static void reset(){keypad=false;sent.setLength(0);}
@@ -18,7 +18,7 @@ final class CallScreen extends LinearLayout {
         void set(boolean on,String text,String description){icon.setBackground(circle(on?ACTIVE:idle));icon.setColorFilter(on?DARK:Color.WHITE);label.setText(text);view.setContentDescription(description);view.setSelected(on);}
         void enable(boolean on){view.setEnabled(on);view.setAlpha(on?1:.35f);}
     }
-    private final Host host;private final TextView name,number,status,note;private final TextView digits;
+    private final Host host;private final Avatars.Badge avatar;private final TextView name,number,status,note;private final TextView digits;
     private final LinearLayout grid,keys;private final FrameLayout panel;private final Round mute,pad,speaker,record,hold,hide,hangup,answer;
     private boolean muted,recording,held;
     /** After a tap, the engine needs a moment to report the new state; do not flip the button back meanwhile. */
@@ -27,9 +27,12 @@ final class CallScreen extends LinearLayout {
 
     CallScreen(Context c,boolean compact,int heightDp,Host host){
         super(c);this.host=host;setOrientation(compact?HORIZONTAL:VERTICAL);setGravity(Gravity.CENTER);setClickable(true);
-        setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{0xff3b2d86,0xff17123a}));setPadding(dp(16),dp(compact?8:20),dp(16),dp(compact?8:20));
+        // The photo reaches under the system bars; the controls stay between them.
+        final int side=dp(16),edge=dp(compact?8:20);setPadding(side,edge,side,edge);
+        setOnApplyWindowInsetsListener((v,i)->{v.setPadding(side+i.getSystemWindowInsetLeft(),edge+i.getSystemWindowInsetTop(),side+i.getSystemWindowInsetRight(),edge+i.getSystemWindowInsetBottom());return i;});
         LinearLayout info=new LinearLayout(c);info.setOrientation(VERTICAL);info.setGravity(Gravity.CENTER);
         name=text("",compact?26:32,Color.WHITE,true);name.setSingleLine();name.setEllipsize(android.text.TextUtils.TruncateAt.END);number=text("",16,SOFT,false);number.setSingleLine();number.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);status=text("",18,Color.WHITE,false);status.setPadding(0,dp(8),0,0);note=text("",13,SOFT,false);note.setPadding(0,dp(6),0,0);note.setMaxLines(3);
+        int face=dp(compact?60:heightDp<600?64:104);avatar=new Avatars.Badge(c);LayoutParams ap=new LayoutParams(face,face);ap.bottomMargin=dp(compact||heightDp<600?8:16);info.addView(avatar,ap);
         for(TextView t:new TextView[]{name,number,status,note}){t.setGravity(Gravity.CENTER);info.addView(t,new LayoutParams(-1,-2));}
         int size=compact||heightDp<600?48:62;
         mute=new Round("静音",R.drawable.ic_call_mic,IDLE,size,()->{muted=!muted;muteTap=now();host.command("mute",muted);paint();});
@@ -57,15 +60,19 @@ final class CallScreen extends LinearLayout {
         }
         digits.setText(sent);
     }
+    private String place="";
+    /** Shown during an emergency call instead of other hints. */
+    void place(String text){if(!text.equals(place)){place=text;avatar.setVisibility(text.isEmpty()?VISIBLE:GONE);note.setTextSize(text.isEmpty()?13:17);note.setTextColor(text.isEmpty()?SOFT:Color.WHITE);note.setMaxLines(text.isEmpty()?3:5);}}
     /** True when Back only closed the keypad. */
     boolean back(){if(!keypad||keys.getVisibility()!=VISIBLE)return false;showKeys(false);return true;}
-    void update(JSONObject s,String contact,boolean speakerOn){
+    void update(JSONObject s,String contact,Avatars.Face face,boolean speakerOn){
+        avatar.show(face);
         String state=s.optString("state"),peer=s.optString("peer"),detail=s.optString("detail");boolean ringing=state.equals("ringing"),active=state.equals("active");
         if(now()-muteTap>1200)muted=s.optBoolean("muted");if(now()-recordTap>1200)recording=s.optBoolean("recording");held=s.optBoolean("held");
-        String user=shortNumber(peer);set(name,contact.isEmpty()?user:contact);set(number,contact.isEmpty()?(peer.equals(user)?"":peer):user);number.setVisibility(number.length()==0?GONE:VISIBLE);
+        String user=shortNumber(peer);boolean hidden=Numbers.hidden(peer);set(name,contact.isEmpty()?hidden?"未知号码":user:contact);set(number,contact.isEmpty()?hidden?"对方隐藏了号码":Countries.of(user):user);number.setVisibility(number.length()==0?GONE:VISIBLE);
         int t=s.optInt("timer");String time=t>=3600?String.format(Locale.ROOT,"%d:%02d:%02d",t/3600,t/60%60,t%60):String.format(Locale.ROOT,"%02d:%02d",t/60,t%60);
-        set(status,ringing?"来电":active?(held?"通话保持 · ":"")+time+(recording?" · ● 录音中":""):detail.contains("对方振铃")?"对方振铃中…":"正在呼叫…");
-        set(note,active&&!detail.startsWith("已接通")?detail:"");
+        set(status,ringing?"来电":active?(held?"通话保持 · ":"")+time+(recording?" · ● 录音中":""):"呼叫中");
+        set(note,!place.isEmpty()?place:active&&!detail.startsWith("已接通")?detail:"");
         panel.setVisibility(ringing?INVISIBLE:VISIBLE);answer.view.setVisibility(ringing?VISIBLE:GONE);set(hangup.label,ringing?"拒接":"挂断");hangup.view.setContentDescription(ringing?"拒接":"挂断");
         pad.enable(active);hold.enable(active);if(!active)keypad=false;grid.setVisibility(keypad?INVISIBLE:VISIBLE);keys.setVisibility(keypad?VISIBLE:GONE);paint();paintSpeaker(speakerOn);
     }
@@ -77,10 +84,10 @@ final class CallScreen extends LinearLayout {
     private void paintSpeaker(boolean on){speaker.set(on,on?"免提开":"免提",on?"免提已打开，点击关闭":"打开免提");}
     private void showKeys(boolean on){keypad=on;grid.setVisibility(on?INVISIBLE:VISIBLE);keys.setVisibility(on?VISIBLE:GONE);}
     /** 1202 for sip:1202@server; other text unchanged. */
-    static String shortNumber(String peer){String s=peer.replaceFirst("(?i)^sips?:","");int at=s.indexOf('@');return at>0?s.substring(0,at):s;}
+    static String shortNumber(String peer){return Numbers.user(peer);}
     private static void set(TextView t,String s){if(!s.contentEquals(t.getText()))t.setText(s);}
     private LinearLayout table(Round[][] rows){LinearLayout out=new LinearLayout(getContext());out.setOrientation(VERTICAL);for(Round[] r:rows){LinearLayout line=new LinearLayout(getContext());for(Round b:r)line.addView(b.view,new LayoutParams(0,-1,1));out.addView(line,new LayoutParams(-1,0,1));}return out;}
-    private TextView text(String s,float size,int color,boolean bold){TextView t=new TextView(getContext());t.setText(s);t.setTextSize(size);t.setTextColor(color);if(bold)t.setTypeface(Typeface.DEFAULT,Typeface.BOLD);return t;}
+    private TextView text(String s,float size,int color,boolean bold){TextView t=new TextView(getContext());t.setText(s);t.setTextSize(size);t.setTextColor(color);t.setShadowLayer(dp(3),0,dp(1),0x99000000);if(bold)t.setTypeface(Typeface.DEFAULT,Typeface.BOLD);return t;}
     private Drawable circle(int color){GradientDrawable g=new GradientDrawable();g.setShape(GradientDrawable.OVAL);g.setColor(color);return g;}
     private Drawable pill(int color){GradientDrawable g=new GradientDrawable();g.setCornerRadius(dp(24));g.setColor(color);return g;}
     private int dp(float x){return (int)(getResources().getDisplayMetrics().density*x+.5f);}

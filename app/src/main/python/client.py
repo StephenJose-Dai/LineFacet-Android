@@ -11,48 +11,106 @@ import struct
 import threading
 import time
 import uuid
-import wave
 from array import array
 from pathlib import Path
+import blocking
+from vault import RecordingWriter, recover
 from app.sip import SipClient, RtpMediaSession, CallCancelled, HoldUncertain
 from app.sip_early_playback import EarlyPlayback
 
 
 def now(): return dt.datetime.now().astimezone().isoformat(timespec='seconds')
 
+def short_number(peer):return re.sub(r'(?i)^sips?:','',peer or '').split('@')[0]
 class History:
-    def __init__(self, root):
-        self.root=Path(root); self.root.mkdir(parents=True,exist_ok=True)
+    """Calls and messages. On disk each record is encrypted under its own id; the readable text is only kept in memory."""
+    def __init__(self, root, vault):
+        self.root=Path(root); self.root.mkdir(parents=True,exist_ok=True);self.vault=vault;self.unreadable=0;self.unsaved=False;self.warn=lambda s:None
         self.db=sqlite3.connect(self.root/'history.sqlite3',check_same_thread=False)
-        self.lock=threading.RLock()
-        with self.lock,self.db:
-            self.db.execute('CREATE TABLE IF NOT EXISTS records(id TEXT PRIMARY KEY, kind TEXT, data TEXT)')
-            for row in self.rows('call'):
-                if not row.get('end'):
-                    if row.get('recording'):
-                        try:Recording.recover(row['recording'])
-                        except OSError:pass
-                    self.update(row['id'],end=now(),state='上次程序异常退出（状态待核对）')
+        self.lock=threading.RLock();self.refuse_text=lambda sender,body:'';self.text={}
+        with self.lock:
+            self.db.execute('PRAGMA secure_delete=ON')
+            with self.db:self.db.execute('CREATE TABLE IF NOT EXISTS records(id TEXT PRIMARY KEY, kind TEXT, data TEXT)')
+            self._load()
+        for row in self.every('call'):
+            if row.get('end'):continue
+            if row.get('recording'):
+                try:Recording.recover(row['recording'],self.vault)
+                except Exception:pass
+            self.update(row['id'],end=now(),state='上次程序异常退出（状态待核对）')
+    def _load(self):
+        """Also encrypts what versions before 26.12.270032 stored as plain text."""
+        plain=0
+        with self.db:
+            for ident,kind,data in self.db.execute('SELECT id,kind,data FROM records ORDER BY rowid').fetchall():
+                if data.startswith('{'):
+                    self.text[ident]=(kind,data);sealed=self._seal(ident,data)
+                    if sealed:self.db.execute('UPDATE records SET data=? WHERE id=?',(sealed,ident));plain+=1
+                else:
+                    try:self.text[ident]=(kind,self.vault.open('record:'+ident,data))
+                    except Exception:self.unreadable+=1
+        if plain:self.db.execute('VACUUM') # leaves no copy in unused pages
+    def _seal(self,ident,text):
+        """None when the key is not available: the record then stays in memory only, never as plain text, and the call goes on."""
+        try:return self.vault.seal('record:'+ident,text)
+        except Exception as e:
+            if not self.unsaved:self.unsaved=True;self.warn(f'记录无法加密保存：{e}')
     def put(self,kind,**data):
-        ident=uuid.uuid4().hex;data.update(id=ident,time=now())
-        with self.lock,self.db: self.db.execute('INSERT INTO records VALUES(?,?,?)',(ident,kind,json.dumps(data,ensure_ascii=False)))
+        ident=uuid.uuid4().hex;data.update(id=ident,time=now());text=json.dumps(data,ensure_ascii=False)
+        with self.lock,self.db:
+            self.text[ident]=(kind,text);sealed=self._seal(ident,text)
+            if sealed:self.db.execute('INSERT INTO records VALUES(?,?,?)',(ident,kind,sealed))
         return ident
     def update(self,ident,**data):
-        if not ident:return
         with self.lock,self.db:
-            row=self.db.execute('SELECT data FROM records WHERE id=?',(ident,)).fetchone()
-            if row:
-                obj=json.loads(row[0]);obj.update(data);self.db.execute('UPDATE records SET data=? WHERE id=?',(json.dumps(obj,ensure_ascii=False),ident))
-    def rows(self,kind):
-        with self.lock: return [json.loads(r[0]) for r in self.db.execute('SELECT data FROM records WHERE kind=? ORDER BY rowid DESC LIMIT 1000',(kind,))]
+            if ident not in self.text:return
+            kind,text=self.text[ident];obj=json.loads(text);obj.update(data);text=json.dumps(obj,ensure_ascii=False);self.text[ident]=(kind,text)
+            sealed=self._seal(ident,text)
+            if sealed:self.db.execute('UPDATE records SET data=? WHERE id=?',(sealed,ident))
+    def every(self,kind,limit=None):
+        """Newest first."""
+        with self.lock:
+            out=[]
+            for k,text in reversed(self.text.values()):
+                if k==kind:
+                    out.append(json.loads(text))
+                    if len(out)==limit:break
+            return out
+    def rows(self,kind):return self.every(kind,1000)
+    def delete(self,idents,recording_only=False,keep=None):
+        """Removes records of this phone, or only their recordings. keep: the call in progress. Returns the number removed."""
+        removed=0;root=(self.root/'recordings').resolve()
+        with self.lock,self.db:
+            for ident in idents:
+                if ident not in self.text or ident==keep:continue
+                path=json.loads(self.text[ident][1]).get('recording')
+                if path and Path(path).resolve().parent==root:shutil.rmtree(path,ignore_errors=True)
+                if recording_only:
+                    if path:self.update(ident,recording='')
+                else:self._forget(ident)
+                removed+=1
+        return removed
+    def _forget(self,ident):del self.text[ident];self.db.execute('DELETE FROM records WHERE id=?',(ident,))
     # Interface required by the original SIP MESSAGE engine.
     def begin(self,method,call_id,account,source,destination,**kw):
-        return self.put('message',call_id=call_id,account=account,source=source,target=destination,direction=kw.get('direction',''),text=kw.get('body',b'').decode('utf-8',errors='replace'),state='等待应答')
+        text=kw.get('body',b'').decode('utf-8',errors='replace');direction=kw.get('direction','')
+        why=self.refuse_text(source,text) if direction=='呼入' else ''
+        if why:return self.put_blocked('blocked_message',why,source=source,target=destination,direction=direction,account=account,text=text)
+        return self.put('message',call_id=call_id,account=account,source=source,target=destination,direction=direction,text=text,state='等待应答')
+    def put_blocked(self,kind,why,**data):
+        """Kept apart from normal records, so nothing rings or notifies. Only the newest are kept."""
+        ident=self.put(kind,reason=why,state='已拦截',**data)
+        with self.lock,self.db:
+            for old in [i for i,(k,_) in self.text.items() if k==kind][:-BLOCKED_KEPT]:self._forget(old)
+        return ident
     def response(self,ident,code): self.update(ident,state=f'SIP {code} '+('已受理' if 200<=code<300 else '未受理'),end=now())
     def finish(self,ident,reason,confirmed=False): self.update(ident,state=f'{reason}（状态待核对）' if not confirmed else reason,end=now())
 
+BLOCKED_KEPT=500
+
 class Recording:
-    """Complete call recording: call.wav mixes both sides; uplink/downlink.wav keep each side.
+    """Complete call recording: call.wav mixes both sides; uplink.wav and downlink.wav keep each side.
+    All are written encrypted, as NAME.wav.nlrec. Their names say nothing about the call.
 
     All files share one wall-clock timeline. Gaps (hold, packet loss) become silence, so the
     two sides stay aligned. A paused recording resumes in the same file without the pause.
@@ -62,15 +120,15 @@ class Recording:
     LAG=RATE*2//5      # a side this far behind the clock is filled with silence
     RESUME=RATE//10    # a side silent this long is realigned to the clock when it resumes
     AHEAD=RATE//2      # a side this far ahead (burst after a stall) drops audio
-    def __init__(self,root,ident,clock=time.monotonic):
+    def __init__(self,root,ident,vault,clock=time.monotonic):
         self.path=Path(root)/'recordings'/ident;self.path.mkdir(parents=True,exist_ok=True)
         self.lock=threading.Lock();self.files={};self.closed=False;self.clock=clock
         self.base=None;self.paused_at=None;self.has_audio=False
         self.length={'uplink':0,'downlink':0};self.fed={'uplink':0,'downlink':0};self.pending={'uplink':bytearray(),'downlink':bytearray()}
         try:
-            for name in self.NAMES:
-                w=wave.open(str(self.path/(name+'.wav')),'wb');self.files[name]=w;w.setnchannels(1);w.setsampwidth(2);w.setframerate(self.RATE)
+            for name in self.NAMES:self.files[name]=RecordingWriter(self.path/(name+'.wav'),vault,self.RATE)
         except BaseException:self.close();raise
+    def file(self,track):return self.path/f'{track}.wav.nlrec'
     @property
     def active(self):return not self.closed and self.paused_at is None
     def feed(self,direction,pcm):
@@ -94,7 +152,7 @@ class Recording:
                 self.paused_at=None
     def _now(self):return int((self.clock()-self.base)*self.RATE)
     def _append(self,direction,pcm):
-        self.files[direction].writeframesraw(pcm);self.pending[direction]+=pcm;self.length[direction]+=len(pcm)//2
+        self.files[direction].write(pcm);self.pending[direction]+=pcm;self.length[direction]+=len(pcm)//2
     def _fill(self,direction,until):
         missing=until-self.length[direction]
         while missing>0:
@@ -107,7 +165,7 @@ class Recording:
         if not any(a):out=b
         elif not any(b):out=a
         else:out=array('h',[max(-32768,min(32767,x+y)) for x,y in zip(array('h',a),array('h',b))]).tobytes()
-        self.files['call'].writeframesraw(out)
+        self.files['call'].write(out)
     def _align(self):
         end=max(self.length.values())
         for direction in self.length:self._fill(direction,end)
@@ -127,11 +185,10 @@ class Recording:
                 if not self.has_audio:shutil.rmtree(self.path,ignore_errors=True)
             return self.has_audio
     @staticmethod
-    def recover(path):
-        """Rewrite WAV sizes left unfinished when the process was killed during a call."""
-        for name in Recording.NAMES:
-            f=Path(path)/(name+'.wav')
-            if not f.is_file():continue
+    def recover(path,vault):
+        """After the process was killed during a call. WAV files come from versions before 26.12.270032."""
+        for f in Path(path).glob('*.nlrec.part'):recover(f,vault)
+        for f in Path(path).glob('*.wav'):
             size=f.stat().st_size
             if size<=44:continue
             with open(f,'r+b') as h:
@@ -145,12 +202,22 @@ def call_failure(e):
     m=re.search(r'INVITE 失败：(\d{3})',str(e));why=CALL_FAILURES.get(int(m[1])) if m else None
     return f'{why}（SIP {m[1]}）' if why else str(e)
 
+PROBE_EVERY=10      # seconds between checks that the server is still there
+PROBE_WAIT=3        # unanswered for this long: the registration has to be proven again
+RINGBACK_GAP=6      # the network's own ringback counts as present this long after its last sound (450 Hz: 1 s on, 4 s off)
+REGISTER_EVERY=45   # also notices a server that restarted quickly and forgot this phone
+
 class Phone(threading.Thread):
     def __init__(self,history,events,backend=None):
-        super().__init__(daemon=True);self.history=history;self.events=events;self.backend=backend;self.commands=queue.Queue();self.client=None;self.media=None;self.state='offline';self.call=None;self.recording=None;self.started_at=None;self.config={};self.stop_requested=threading.Event();self.cancel_requested=threading.Event();self.action_lock=threading.Lock();self.last_quality=0;self.last_media_error=None;self.want_mute=False;self.want_record=None;self.network_changed=False;self.last_keepalive=0
+        super().__init__(daemon=True);self.history=history;self.events=events;self.backend=backend;self.commands=queue.Queue();self.client=None;self.media=None;self.state='offline';self.call=None;self.recording=None;self.started_at=None;self.config={};self.stop_requested=threading.Event();self.cancel_requested=threading.Event();self.action_lock=threading.Lock();self.last_quality=0;self.last_media_error=None;self.want_mute=False;self.want_record=None;self.network_changed=False;self.last_keepalive=0;self.probing=True;self.unanswered=False;self.location_refused=None;self.early=None;self.ringing_at=None;self.rules={};history.refuse_text=lambda sender,body:blocking.text(self.rules,sender,body);history.warn=lambda s:self.log(s,'error');self.reset_probe()
     def emit(self,kind,*args): self.events.put((kind,args))
-    def log(self,s):self.emit('log',str(s))
+    def log(self,s,level='info'):self.emit('log',level,str(s))
+    def trace(self,arrow,data):
+        """For the debug level. Only the first line of a SIP message: never credentials, message texts or audio."""
+        line=bytes(data[:300]).split(b'\r\n')[0].decode('utf-8','replace').strip()
+        if line:self.log(f'{arrow} {line}','debug')
     def status(self,state,detail=''):
+        if state!=self.state:self.log(f'状态 {self.state} → {state}'+(f'：{detail}' if detail else ''))
         self.state=state;self.emit('state',state,detail)
     def submit(self,name,*args):
         if name=='dial':
@@ -176,32 +243,66 @@ class Phone(threading.Thread):
                 if self.stop_requested.is_set():continue
                 getattr(self,name)(*args)
             except queue.Empty:pass
-            except Exception as e:self.log(f'操作失败：{e}');self.emit('error',str(e))
+            except Exception as e:self.log(f'操作 {name} 失败：{e}','error');self.emit('error',str(e))
             if not self.stop_requested.is_set():
                 try:self.poll()
                 except Exception as e:
-                    self.log(f'信令异常：{e}')
+                    self.log(f'信令异常：{e}','error')
                     if self.call:self.finish('信令中断，远端状态待核对')
                     if self.client:
                         self.client.close();self.client.dialog=None;self.client.retry_at=time.monotonic()+2
                     self.status('offline','连接中断；已成功注册过的账户将重试')
     def connect(self,cfg):
         if self.call:raise RuntimeError('请先结束通话')
-        self.disconnect();self.config=cfg.copy();self.status('registering','正在注册')
+        self.disconnect();self.config=cfg.copy();self.rules=cfg.get('block') or self.rules;self.status('registering','正在注册')
         try:
             self.client=SipClient(cfg['host'],cfg['port'],cfg['user'],cfg['password'],domain=cfg['domain'],transport=cfg['transport'],tls_ca=cfg.get('ca') or None,payloads=(0,8),timeout=5,media_advertise_host=cfg.get('media_host',''),media_advertise_port=cfg.get('media_port',0),secure_media=cfg.get('secure',False))
-            self.client.communication_archive=self.history
-            result=self.client.register(120);self.status('ready',f"已注册 · {cfg['user']} · {cfg['transport']} · SIP {result['status']}");self.log('REGISTER 成功')
+            self.client.communication_archive=self.history;self.client.trace=self.trace;self.client.device=cfg.get('device','');self.client.network=cfg.get('network','');self.client.location=cfg.get('location','')
+            result=self.client.register(120);self.probing=True;self.unanswered=False;self.reset_probe();self.status('ready',f"已注册 · {cfg['user']} · {cfg['transport']} · SIP {result['status']}");self.log('REGISTER 成功')
         except OSError as e:
             # Network not ready or server unreachable (e.g. right after boot): keep trying. A refused account is not retried.
             c=self.client
             if not c:self.status('offline','注册失败');raise
             c.close();c.registration_wanted=True;c.retry_at=time.monotonic()+2;c.retry_delay=2
-            self.status('offline','连接失败，正在自动重试');self.log(f'注册失败，将自动重试：{e}')
+            self.status('offline','连接失败，正在自动重试');self.log(f'注册失败，将自动重试：{e}','warn')
             raise RuntimeError('暂时连不上服务器，正在自动重试') from e
         except Exception:
             if self.client:self.client.close();self.client=None
             self.status('offline','注册失败');raise
+    def device(self,text):
+        """Device details the user agreed to report; empty text stops reporting. Takes effect with an immediate registration."""
+        if self.config:self.config['device']=text
+        if self.client:self.client.device=text;self.client.refresh_due_at=0
+    def report(self,network,location,now=True):
+        """Addresses and position for the server, sent with every registration; now: register at once."""
+        if self.config:self.config.update(network=network,location=location)
+        if self.client:
+            self.client.network=network;self.client.location=location
+            if not now:return
+            if self.call:self.send_location()
+            elif self.client.registered:self.client.refresh_due_at=0
+    def send_location(self):
+        """No registration is possible during a call. A server that does not know this message is asked only once per call."""
+        if self.state!='active' or self.location_refused==self.call:return
+        try:status=self.client.send_location()
+        except Exception as e:self.log(f'通话中位置未送达：{e}','warn');return
+        if status is not None and status>=300:self.location_refused=self.call;self.log(f'服务端不支持通话中更新位置（SIP {status}）','warn')
+    def block(self,rules):self.rules=rules
+    def reset_probe(self):self.probe_sent=None;self.probe_tries=0;self.next_probe=time.monotonic()+PROBE_EVERY;self.next_register=time.monotonic()+(REGISTER_EVERY if self.probing else 15)
+    def check(self):
+        """Find out now whether the server can still be reached, e.g. when the app is opened."""
+        if not self.probing:self.next_register=0
+        elif self.probe_sent is None:self.next_probe=0
+    def watch_server(self,c):
+        """Idle only. Without this a stopped UDP server stays unnoticed until the registration expires."""
+        t=time.monotonic()
+        if self.probe_sent is None:
+            if t>=self.next_register:c.refresh_due_at=0
+            elif self.probing and t>=self.next_probe:self.probe_sent=t;self.probe_tries=1;c.send_probe()
+        elif c.last_heard>=self.probe_sent:self.probe_sent=None;self.next_probe=t+PROBE_EVERY
+        elif t-self.probe_sent>=PROBE_WAIT:
+            self.probe_sent=None;self.unanswered=True;c.refresh_due_at=0;self.status('registering','服务器没有回应，正在重新确认')
+        elif t-self.probe_sent>=self.probe_tries:self.probe_tries+=1;c.send_probe()
     def reconnect(self):
         """The network changed: the old socket and registered address are stale, so register again now."""
         c=self.client
@@ -212,12 +313,12 @@ class Phone(threading.Thread):
     def disconnect(self):
         if self.call:
             try:self.hangup()
-            except Exception as e:self.log(str(e));self.finish('断开连接，远端状态待核对')
+            except Exception as e:self.log(str(e),'warn');self.finish('断开连接，远端状态待核对')
         c=self.client;self.client=None
         if c:
             try:
                 if c.registered:c.unregister()
-            except Exception as e:self.log('注销未确认：'+str(e))
+            except Exception as e:self.log('注销未确认：'+str(e),'warn')
             finally:c.close()
         self.config={};self.status('offline','未注册')
     def require_ready(self):
@@ -236,9 +337,9 @@ class Phone(threading.Thread):
         self.emit('refresh');self.emit('peer',target);self.started_at=None
         if self.config.get('record'):
             try:self.start_recording()
-            except Exception as e:self.log(f'录音创建失败：{e}');self.recording=None
+            except Exception as e:self.log(f'录音创建失败：{e}','error');self.recording=None
     def start_recording(self):
-        self.recording=Recording(self.history.root,self.call);self.history.update(self.call,recording=str(self.recording.path))
+        self.recording=Recording(self.history.root,self.call,self.history.vault);self.history.update(self.call,recording=str(self.recording.path))
     def record(self,on):
         """Start, pause or resume recording of the current call; one file per call."""
         if self.state!='active' or not self.media:raise RuntimeError('接通后才能录音')
@@ -256,26 +357,38 @@ class Phone(threading.Thread):
         self.media.set_microphone_mute(self.want_mute);self.media.start();self.last_media_error=None;self.started_at=time.monotonic();self.history.update(self.call,call_id=d['call_id'],state='已接通',connected=now());self.status('active',f"已接通 · {'PCMU' if m['payload_type']==0 else 'PCMA'} · RTP {p}");self.emit('refresh')
         if self.want_record and not (self.recording and self.recording.active):
             try:self.record(True)
-            except Exception as e:self.log(f'录音创建失败：{e}');self.emit('detail','录音启动失败')
-    def dial(self,target):
+            except Exception as e:self.log(f'录音创建失败：{e}','error');self.emit('detail','录音启动失败')
+    @property
+    def ringback(self):
+        """True while the other side rings and the network sends no audible tone, so the phone has to play one."""
+        at,early=self.ringing_at,self.early
+        if self.state!='dialing' or at is None or time.monotonic()<at or self.cancel_requested.is_set():return False
+        heard=early.heard_at if early else None
+        return heard is None or time.monotonic()-heard>RINGBACK_GAP
+    def dial(self,target,place=''):
+        """place: a geo: URI, only for emergency numbers."""
         self.require_ready();target=target.strip()
         if not re.fullmatch(r'(?:[A-Za-z0-9_.+*#-]{1,64}|sip:[A-Za-z0-9_.+*#-]{1,64}@[A-Za-z0-9_.:\[\]-]{1,255})',target):raise ValueError('被叫号码或 SIP URI 格式错误')
-        self.begin_call('呼出',target);self.status('dialing','正在拨号');res=None;early=None
+        self.begin_call('呼出',target);self.early=None;self.ringing_at=None;self.status('dialing','正在拨号');res=None;early=None
         try:
             p,res=self.reserve()
-            if self.client._video_allowed():early=EarlyPlayback(res,self.config.get('output'),self.client.payloads,backend=self.backend,pcm_sink=(lambda pcm:self.recording.feed('downlink',pcm)) if self.recording else None)
+            if self.client._video_allowed():early=EarlyPlayback(res,self.config.get('output'),self.client.payloads,backend=self.backend,pcm_sink=(lambda pcm:self.recording.feed('downlink',pcm)) if self.recording else None);self.early=early
             def provisional(code,h,b,peer):
                 if code<200:self.emit('detail',f'SIP {code} '+{100:'正在处理',180:'对方振铃',183:'早期媒体'}.get(code,''))
                 if self.cancel_requested.is_set():self.client.request_cancel()
                 if early:early.response(code,h,b,peer)
+                # Audio promised with 183 gets a moment to arrive before a tone of our own starts.
+                if 180<=code<200 and self.ringing_at is None:self.ringing_at=time.monotonic()+(1.5 if early and early.thread else 0)
             if self.cancel_requested.is_set():raise CallCancelled('呼叫已取消')
+            self.client.place=place
             d=self.client.invite(target,p,timeout=65,provisional_callback=provisional,call_id_callback=lambda cid:self.history.update(self.call,call_id=cid))
             if early:early.close()
             if self.cancel_requested.is_set():self.client.hangup();raise CallCancelled('呼叫已取消')
             self.open_media(d,p,res)
         except Exception as e:
+            if isinstance(e,OSError) and self.client:self.client.refresh_due_at=0
             self.abort_call(e)
-            if not isinstance(e,CallCancelled):self.log(f'呼叫失败：{e}')
+            if not isinstance(e,CallCancelled):self.log(f'呼叫失败：{e}','warn')
         finally:
             if early:early.close()
             if res:res.close()
@@ -305,17 +418,17 @@ class Phone(threading.Thread):
             elif getattr(c,'dialog',None):c.hangup()
             else:reason='呼叫已结束'
         except Exception as e:
-            reason='挂断未确认：'+str(e);c.close();c.dialog=None;c.retry_at=time.monotonic()+2;self.log(reason)
+            reason='挂断未确认：'+str(e);c.close();c.dialog=None;c.retry_at=time.monotonic()+2;self.log(reason,'warn')
         finally:self.finish(reason)
     def finish(self,reason):
         if self.media:
             try:self.media.close()
-            except Exception as e:self.log('媒体关闭异常：'+str(e))
+            except Exception as e:self.log('媒体关闭异常：'+str(e),'error')
             self.media=None
         if self.recording:
             try:
                 if not self.recording.close():self.history.update(self.call,recording='')
-            except Exception as e:self.log('录音关闭异常：'+str(e))
+            except Exception as e:self.log('录音关闭异常：'+str(e),'error')
             self.recording=None
         if self.call:self.history.update(self.call,state=reason,end=now(),duration=int(time.monotonic()-self.started_at) if self.started_at is not None else 0)
         self.call=None;self.started_at=None;self.emit('refresh');self.emit('peer','');self.status('ready' if self.client and self.client.registered else 'offline',reason)
@@ -328,12 +441,15 @@ class Phone(threading.Thread):
             self.log('MESSAGE '+detail)
             if request_id:self.emit('message_result',{'request':request_id,'ok':ok,'detail':detail})
         except Exception as exc:
+            if isinstance(exc,OSError) and self.client:self.client.refresh_due_at=0
             if request_id:self.emit('message_result',{'request':request_id,'ok':False,'detail':'发送失败，状态待核对：'+str(exc)})
             raise
         finally:self.emit('refresh')
+    def log_quality(self,q):
+        if int(time.monotonic())%10==0:self.log('通话质量 '+json.dumps(q,ensure_ascii=False,default=str),'debug')
     def dtmf(self,digit):
         if self.state!='active':return
-        r=self.client.send_dtmf(digit);self.log(f"按键 {digit} · SIP {r['status']}")
+        r=self.client.send_dtmf(digit);self.log(f"通话按键 · SIP {r['status']}",'debug') # not which key: it may be part of a password
     def mute(self,v):
         if self.media:self.media.set_microphone_mute(v)
     def speaker(self,v):
@@ -351,23 +467,32 @@ class Phone(threading.Thread):
         if c.registration_due():
             try:
                 result=c.maintain_registration()
+                # Registers but never answers probes: this server ignores them, so rely on registering instead.
+                if self.unanswered:self.probing=False;self.unanswered=False
+                self.reset_probe()
                 if result and self.state in ('offline','registering'):self.status('ready','自动重新注册成功')
-            except Exception as e:self.status('offline','自动注册失败，将重试');self.log(str(e))
+            except Exception as e:
+                self.unanswered=False;self.reset_probe();self.status('offline','连接不上服务器，正在自动重试');self.log(str(e),'warn')
         if not c.registered:return
-        if c.transport=='UDP' and c.sock and time.monotonic()-self.last_keepalive>=25:
-            # RFC 5626 keep-alive: routers forget an idle UDP mapping after about 30 seconds.
+        if self.call and c.transport=='UDP' and c.sock and time.monotonic()-self.last_keepalive>=25:
+            # RFC 5626 keep-alive during a call; while idle, watch_server() keeps the router mapping open.
             self.last_keepalive=time.monotonic();c.sock.sendto(b'\r\n\r\n',(c.server,c.port))
         if self.media:
             if c.poll_remote_bye():self.finish('远端结束或 ACK 超时');return
             d=getattr(c,'dialog',None)
             if d:self.media.set_media_direction(d.get('media_direction','sendrecv'))
-            if self.media.last_error and self.media.last_error!=self.last_media_error:self.last_media_error=self.media.last_error;self.log('媒体：'+self.last_media_error)
+            if self.media.last_error and self.media.last_error!=self.last_media_error:self.last_media_error=self.media.last_error;self.log('媒体：'+self.last_media_error,'warn')
             if time.monotonic()-self.last_quality>=1:
-                self.last_quality=time.monotonic();self.emit('quality',self.media.quality_snapshot());self.emit('timer',int(time.monotonic()-self.started_at))
+                self.last_quality=time.monotonic();q=self.media.quality_snapshot();self.emit('quality',q);self.log_quality(q);self.emit('timer',int(time.monotonic()-self.started_at))
         else:
+            if not self.call:self.watch_server(c)
             event=c.poll_incoming()
             if event:
                 kind=event['event']
-                if kind=='incoming':self.begin_call('呼入',event['caller'],c.pending_incoming['request'].get('call-id'));self.status('ringing','有新来电')
+                why=blocking.call(self.rules,event['caller']) if kind=='incoming' else ''
+                if why:
+                    c.reject_incoming();self.history.put_blocked('blocked_call',why,direction='呼入',target=event['caller'],account=self.config['user'],duration=0)
+                    self.emit('refresh');self.log(f"已拦截来电 {short_number(event['caller'])}：{why}")
+                elif kind=='incoming':self.begin_call('呼入',event['caller'],c.pending_incoming['request'].get('call-id'));self.status('ringing','有新来电')
                 elif kind in ('cancelled','timeout'):self.finish('对方取消' if kind=='cancelled' else '未接来电')
         # MESSAGE can also arrive inside another SIP transaction.

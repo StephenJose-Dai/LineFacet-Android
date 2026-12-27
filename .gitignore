@@ -11,3 +11,8 @@ __pycache__/
 *.jks
 RELEASE_KEYSTORE_*.txt
 dist/
+
+# 日志私钥和导出的日志，不能提交
+linefacet-log-private*.pem
+*.nllog
+custom_tones/

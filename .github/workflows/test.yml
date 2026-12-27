@@ -18,10 +18,16 @@ jobs:
         with:
           python-version: '3.11'
       - name: 协议、录音和发布工具测试
-        run: PYTHONPATH=app/src/main/python python -m unittest discover -s tests -v
+        run: |
+          pip install cryptography
+          PYTHONPATH=app/src/main/python python -m unittest discover -s tests -v
       - name: 声纹、密码加密和多源下载测试
         run: |
           src=app/src/main/java/club/daishenghui/linefacet
           mkdir -p "$RUNNER_TEMP/out"
-          javac -encoding UTF-8 -d "$RUNNER_TEMP/out" $src/VoiceLevels.java $src/PasswordCipher.java $src/UpdateDownloader.java tests/java/club/daishenghui/linefacet/*.java
-          for t in VoiceLevelsTest PasswordCipherTest UpdateDownloaderTest; do java -cp "$RUNNER_TEMP/out" club.daishenghui.linefacet.$t; done
+          javac -encoding UTF-8 -d "$RUNNER_TEMP/out" $src/VoiceLevels.java $src/PasswordCipher.java $src/UpdateDownloader.java $src/BingPhotos.java $src/Mp3.java $src/Brands.java $src/DeviceIds.java $src/Numbers.java $src/Pinyin.java $src/Countries.java $src/NlCrypt.java $src/LogCipher.java tests/java/club/daishenghui/linefacet/*.java
+          jni="$JAVA_HOME/include"
+          gcc -shared -fPIC -O2 -fsigned-char -I"$jni" -I"$jni/linux" app/src/main/cpp/mp3_jni.c app/src/main/cpp/shine/*.c -o "$RUNNER_TEMP/out/liblinefacet_mp3.so"
+          java -Djava.library.path="$RUNNER_TEMP/out" -cp "$RUNNER_TEMP/out" club.daishenghui.linefacet.Mp3Test "$RUNNER_TEMP/test.mp3"
+          for t in VoiceLevelsTest PasswordCipherTest BingPhotosTest BrandsTest NlCryptTest UpdateDownloaderTest; do java -cp "$RUNNER_TEMP/out" club.daishenghui.linefacet.$t; done
+          java -cp "$RUNNER_TEMP/out" club.daishenghui.linefacet.DialTest app/src/main/res/raw/pinyin.bin

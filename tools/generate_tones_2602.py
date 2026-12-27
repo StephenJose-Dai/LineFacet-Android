@@ -2,7 +2,7 @@
 import pathlib, sys, wave
 import numpy as np
 R=32000
-OUT=pathlib.Path(sys.argv[1]) if len(sys.argv)>1 else pathlib.Path(__file__).resolve().parents[1]/'app/src/main/res/raw'
+OUT=pathlib.Path(sys.argv[1]) if len(sys.argv)>1 else pathlib.Path(__file__).resolve().parents[1]/'custom_tones'
 hz=lambda m:440*2**((m-69)/12)
 
 def bars(m,d,partials,decay,attack=.002):

@@ -41,21 +41,28 @@ class AndroidBackend:
     def RawOutputStream(self, **kw): return Stream(False, self.factory, **kw)
 
 class Bridge:
-    def __init__(self, root, factory=None):
+    def __init__(self, root, factory=None, vault=None, log=None):
         if factory is None:
             from java import jclass
+            from vault import JavaVault
             factory = jclass('club.daishenghui.linefacet.PcmDevice')
-        self.history = History(root); self.events = queue.Queue()
+            vault, log = JavaVault(), jclass('club.daishenghui.linefacet.AppLog').engine
+        self.log = log or (lambda level, text: None)
+        self.history = History(root, vault); self.events = queue.Queue()
         self.phone = Phone(self.history, self.events, AndroidBackend(factory)); self.phone.start()
-        self.state = {'state':'offline','detail':'未注册','peer':'','timer':0,'logs':[], 'calls':[], 'messages':[],'quality':{}}
+        self.state = {'state':'offline','detail':'未注册','peer':'','timer':0,'calls':[], 'messages':[],'quality':{}}
         self.refresh = True; self.last_refresh = 0
         # Seed from persisted records so startup never re-alerts old SMS.
-        self.known_incoming = {r['id'] for r in self.history.rows('message') if r.get('direction')=='呼入'}
+        self.known_incoming = {r['id'] for r in self.history.every('message') if r.get('direction')=='呼入'}
         self.state['incoming_events'] = []
     def submit(self, command, arguments='[]'):
         args = json.loads(arguments)
-        if command not in {'connect','disconnect','dial','answer','hangup','message','dtmf','mute','hold','volume','speaker','record','autorecord','reconnect'}: raise ValueError('未知操作')
+        if command not in {'connect','disconnect','dial','answer','hangup','message','dtmf','mute','hold','volume','speaker','record','autorecord','reconnect','check','device','block','report'}: raise ValueError('未知操作')
         self.phone.submit(command,*args)
+    # Called directly, not through the phone thread, so lists also work during a call.
+    def records(self,kind):return json.dumps(self.history.every(kind),ensure_ascii=False)
+    def delete(self,idents,recording_only):
+        n=self.history.delete(json.loads(idents),bool(recording_only),keep=self.phone.call);self.refresh=True;return n
     def snapshot(self):
         while True:
             try: kind,args=self.events.get_nowait()
@@ -63,9 +70,9 @@ class Bridge:
             if kind=='state': self.state.update(state=args[0],detail=args[1]); self.refresh=True
             elif kind in ('peer','timer','detail','quality','message_result'): self.state[kind]=args[0]
             elif kind=='refresh':self.refresh=True
-            elif kind in ('log','error'):
-                self.state['logs']=(self.state['logs']+[str(args[0])])[-120:]
-                if kind=='error':self.state['detail']=str(args[0]);self.state['error']={'id':self.state.get('error',{}).get('id',0)+1,'text':str(args[0])}
+            elif kind=='log':self.log(*args)
+            elif kind=='error':
+                self.state['detail']=str(args[0]);self.state['error']={'id':self.state.get('error',{}).get('id',0)+1,'text':str(args[0])}
         client=self.phone.client;self.state['retrying']=bool(client and client.registration_wanted and not client.registered)
         if self.refresh or time.monotonic()-self.last_refresh>2:
             self.state['calls']=self.history.rows('call')[:100]
@@ -74,7 +81,7 @@ class Bridge:
             current={r['id'] for r in messages if r.get('direction')=='呼入'}
             new=[r for r in reversed(messages) if r.get('direction')=='呼入' and r['id'] not in self.known_incoming]
             if new:self.state['incoming_events']=(self.state['incoming_events']+new)[-100:]
-            self.known_incoming=current
+            self.known_incoming|=current # older rows can reappear after deletions; never announce them again
             self.refresh=False; self.last_refresh=time.monotonic()
         if self.state['state']=='active' and self.phone.media:
             self.state['held']=bool(self.phone.client.dialog.get('local_held',False)) if self.phone.client and self.phone.client.dialog else False
@@ -85,6 +92,7 @@ class Bridge:
         else:
             setup=self.state['state']=='dialing';recording=self.phone.recording
             self.state['timer']=0;self.state['held']=False;self.state['muted']=setup and self.phone.want_mute;self.state['recording']=bool(setup and (self.phone.want_record or recording and recording.active))
+        self.state['ringback']=self.phone.ringback
         return json.dumps(self.state,ensure_ascii=False,default=str)
     def shutdown(self):
         self.phone.submit('shutdown');self.phone.join(12)

@@ -1,13 +1,29 @@
-26.12.262317
-Python: Ran 22 tests, OK (4 SIP / bridge, 4 keep-alive and reconnection, 2 extension-to-extension call setup, 8 recording, 3 release packaging and version rules, 1 star chart)
+26.12.270034
+Python: Ran 49 tests, OK. New: with location off the phone signs off with state=off, refuses a ringing call and gets no calls or messages until it connects again.
+New in 26.12.270033: New in this version: addresses and position in every REGISTER, header injection refused, position updates by INFO during an emergency call, refused only once.
+New in 26.12.270032: New: records unreadable on disk, old plain records converted without leftovers, exchanged records refused, nothing plain written while the key store fails, recordings recovered after the process was killed, position header only for the given call, logs without credentials or keys pressed.
+Encryption: files written by the app's Java and Python code were read by the server's own app/recorder.py and app/archive_metadata.py, and the other way round. NlCrypt: 40 checks (changed, cut, exchanged files and wrong keys refused).
+Built-in sounds: all 46 encrypted files decode to exactly the former WAV content.
+Exported log: made by the app code on a desktop JVM, opened with tools/logs.py and the private key; a wrong key or a changed file is refused.
+Log size: 60,000 lines written, 0.75 MB kept in 4 files.
+M4A writer: AAC frames packed and decoded by FFmpeg without errors.
 VoiceLevels: 9 assertions passed
 PasswordCipher: 13 assertions passed
+MP3 encoder: 10 s test tone encoded through JNI on a desktop JVM and decoded by FFmpeg, correct length and pitch.
+Vault, contacts and log: 14 checks passed on a desktop JVM (old list converted, not overwritten while the key store fails, levels, repeats).
+Contacts and search while dialling: 19 checks passed on a desktop JVM (country code variants, order of results, pictures and sounds kept through editing, merging, deleting).
+Brands and device numbers: 117 assertions passed (sender numbers, IMEI and MAC checks).
+Dialling: 141 assertions passed (pinyin digits, number variants, country codes); number keys equal in Java and Python for 22 samples.
+BingPhotos: 20 assertions passed (photo selection, no repeats, addresses)
 UpdateDownloader: 37 assertions passed, against local HTTP servers
   (parallel sources, slow / tampering / 404 / 503 / dropped / no-Range sources, progress, speed, cancel, resume)
 End to end: release.py output parsed by UpdateInfo, package chosen per ABI, downloaded and verified.
-Java type-check: passed against Android API 23 classes, with newer-API references substituted and Chaquopy / BuildConfig stubbed.
+Java: all sources compiled against the Android 14 (API 34) class library, with Chaquopy / BuildConfig stubbed.
 app/build.gradle: evaluated by Gradle with stand-in plugins (version code, signing, five flavors).
 Workflows: actionlint and shellcheck passed. Signing key script (Linux): run successfully.
-Call icons: packaged by aapt. Theme and manifest were not packaged here; see AndroidManifest.xml for the permissions added.
-NOT RUN for this version: a real APK build, public mirrors, the PowerShell scripts, and anything on a device,
-  including background operation, boot start, lock-screen calls, the call screen, proximity sensor, update prompts and system installer.
+Screens: sign-in, dial, lists, settings, blocking, contact editor, incoming call and guide drawn by the real layout code on a simplified
+  desktop stand-in for Android views, portrait, landscape and small sizes. Not a substitute for a phone.
+Resources and manifest: packaged by aapt for API 34.
+Bing photo list and an unwatermarked 1080x1920 crop: checked in a browser on 2026-12-26.
+NOT RUN for this version: a real APK build, public mirrors, the .bat and PowerShell scripts, and anything on a device,
+  including the Android Keystore, conversion of existing data, playing encrypted sounds and recordings, key tones, M4A and AMR conversion (Android system encoders), location permission, going offline when location is switched off, position reports in the background and after a restart, satellites, address lookup, calls to emergency numbers, leaving the app and coming back, log export, contact details, and everything listed for 26.12.270031.

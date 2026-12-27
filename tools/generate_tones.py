@@ -1,6 +1,6 @@
-"""Generate original, redistributable PCM tones, no OEM recordings or samples."""
+"""Generate original, redistributable PCM tones, no OEM recordings or samples. Writes custom_tones; then run encrypt_tones.py."""
 import math, wave, struct, pathlib
-R=22050; out=pathlib.Path(__file__).resolve().parents[1]/'app/src/main/res/raw'; out.mkdir(parents=True,exist_ok=True)
+R=22050; out=pathlib.Path(__file__).resolve().parents[1]/'custom_tones'; out.mkdir(parents=True,exist_ok=True)
 def note(midi,dur,kind='piano'):
     f=440*2**((midi-69)/12); n=int(R*dur); a=[]
     for i in range(n):
