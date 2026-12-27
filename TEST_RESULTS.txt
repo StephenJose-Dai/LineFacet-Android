@@ -1,4 +1,8 @@
-26.12.270051
+26.12.270053
+Changed: bottom tab 留言→更多; 语音留言 moved under 更多 with a back arrow; empty-state big button removed. Compiled; rendered 更多 and the voicemail page. Python: 63 tests unaffected.
+New in 26.12.270052:
+Changed only: the empty-state 设置 button is now compact, not full-width. Compiled. Python: 63 tests unaffected.
+New in 26.12.270051:
 Changed: voicemail settings split into scheme/host/port/realtime choices; added a compact WebSocket client (ws/wss) alongside SSE, chosen by setting. Compiled; rendered the call screen (knob centred, track hidden at rest) and voicemail pages. Python: 63 tests still OK (unchanged). Not tested against a live server (WebSocket/SSE, HTTP/HTTPS all need the server).
 New in 26.12.270050:
 Changed: lock-screen knob (gradual green/red by drag, track hidden until dragging, continuous sheen); voicemail base URL defaults to the SIP server host when left blank. Compiled. Previewed the knob states as a composite (animation shows only on device). Python: 63 tests still OK (unchanged). Not tested on a phone.

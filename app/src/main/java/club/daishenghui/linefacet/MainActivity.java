@@ -6,10 +6,10 @@ public final class MainActivity extends Activity {
     private static final int INK=0xff202445,SECOND=0xff666b8c,ACCENT=0xff634af1,LIGHT=0xffeef0fc,WHITE=0xfffafaff,GREEN=0xff19b967,RED=0xffdc465d;
     private final Handler timer=new Handler(Looper.getMainLooper());private LinearLayout root,body,nav,detailPane;private TextView status,account,number,callButton,hang,callBack;private LinearLayout callCard;private Runnable backgroundStatus;private LinearLayout dynamic;private int page=0;private String digits="",lastRender="",lastState="";private boolean volumeWarned=false,wide,expanded,shortScreen;private String chatPeer="";private final java.util.ArrayList<String> smsTo=new java.util.ArrayList<>();private final java.util.Map<String,String> drafts=new java.util.HashMap<>();private JSONObject pending;private MediaPlayer player;private android.content.SharedPreferences prefs;
     private CallIsland island;
-    private static final int VOICEMAIL=5,TONE_RING=6,TONE_SMS=7,TONE_WAIT=8,BLOCK=9,CHAT=10,NEW_SMS=11,ABOUT=12;
+    private static final int MORE=5,TONE_RING=6,TONE_SMS=7,TONE_WAIT=8,BLOCK=9,CHAT=10,NEW_SMS=11,ABOUT=12,VOICEMAIL=13;
     /** Pages that fill the screen, without title bar and navigation. */
-    private static boolean full(int page){return page==CHAT||page==NEW_SMS;}
-    private static int tab(int page){return full(page)?2:page==VOICEMAIL?5:Math.min(page,4);}
+    private static boolean full(int page){return page==CHAT||page==NEW_SMS||page==VOICEMAIL;}
+    private static int tab(int page){return full(page)?2:page==MORE?5:Math.min(page,4);}
     private static int tonePageOf(String kind){return ToneLibrary.RING.equals(kind)?TONE_RING:ToneLibrary.WAIT.equals(kind)?TONE_WAIT:TONE_SMS;}
     private CallScreen callScreen;private BackdropView backdrop;private static Backdrops.Choice callPhoto;private PowerManager.WakeLock nearEar;
     /** The user collapsed the call screen to use other pages; a new call always opens it again. */
@@ -34,7 +34,7 @@ public final class MainActivity extends Activity {
     /** Request codes: the position in TONES is added. ONE_ codes import a sound for the contact being edited. */
     private static final int IMPORT_TONE=40,SYSTEM_TONE=50,ONE_TONE=60,PICK_PHOTO=70;
     private String pendingMessageId="";private String pendingMessageText="";private long pendingMessageAt;
-    private final String[] labels={"拨号","通话","短信","联系人","设置","留言"};private final String[] glyphs={"⠿","◷","▤","♙","⚙","☏"};
+    private final String[] labels={"拨号","通话","短信","联系人","设置","更多"};private final String[] glyphs={"⠿","◷","▤","♙","⚙","⋯"};
     int dp(float x){return (int)(getResources().getDisplayMetrics().density*x+.5f);}private int match=-1,wrap=-2;
     GradientDrawable oval(int fill){GradientDrawable g=new GradientDrawable();g.setShape(GradientDrawable.OVAL);g.setColor(fill);return g;}
     GradientDrawable bg(int fill,float radius){GradientDrawable g=new GradientDrawable();g.setColor(fill);g.setCornerRadius(dp(radius));return g;}
@@ -75,7 +75,7 @@ public final class MainActivity extends Activity {
         nav=wide?column():row();nav.setGravity(Gravity.CENTER);nav.setBackground(bg(0xfff6f6ff,22));nav.setPadding(dp(4),dp(4),dp(4),dp(4));for(int i=0;i<labels.length;i++){final int pos=i;TextView b=action(glyphs[i]+"\n"+labels[i],i==tab(page)?ACCENT:SECOND,i==tab(page)?0xffe0ddff:Color.TRANSPARENT,()->select(pos));b.setTextSize(wide&&shortScreen?12:13);if(wide)nav.addView(b,new LinearLayout.LayoutParams(match,0,1));else nav.addView(b,new LinearLayout.LayoutParams(0,match,1));}
         if(full){}else if(wide){add(main,nav,expanded?108:76,match);gap(main,10);}else add(root,nav,match,65);
         body=column();flex(main,body,wide,1);detailPane=null;dynamic=null;status.setText(label(state()));
-        if(page==0){dialPage();}else if(page==1){historyPage();}else if(page==2){messagePage();}else if(page==3){contactsPage();}else if(page==CHAT){chat=new SmsPages.Conversation(this,chatPeer);flex(body,chat,false,1);((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).cancel(13);}else if(page==NEW_SMS){newSms=new SmsPages.NewMessage(this,smsTo);flex(body,newSms,false,1);}else if(page==ABOUT)aboutPage();else if(page==TONE_RING)tonePage(ToneLibrary.RING);else if(page==TONE_SMS)tonePage(ToneLibrary.SMS);else if(page==TONE_WAIT)tonePage(ToneLibrary.WAIT);else if(page==BLOCK)flex(body,scroll(new BlockPage(this,()->select(4)).view),false,1);else if(page==VOICEMAIL)voicemailPage();else settingsPage();lastRender="";refresh();}
+        if(page==0){dialPage();}else if(page==1){historyPage();}else if(page==2){messagePage();}else if(page==3){contactsPage();}else if(page==CHAT){chat=new SmsPages.Conversation(this,chatPeer);flex(body,chat,false,1);((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).cancel(13);}else if(page==NEW_SMS){newSms=new SmsPages.NewMessage(this,smsTo);flex(body,newSms,false,1);}else if(page==ABOUT)aboutPage();else if(page==TONE_RING)tonePage(ToneLibrary.RING);else if(page==TONE_SMS)tonePage(ToneLibrary.SMS);else if(page==TONE_WAIT)tonePage(ToneLibrary.WAIT);else if(page==BLOCK)flex(body,scroll(new BlockPage(this,()->select(4)).view),false,1);else if(page==MORE)morePage();else if(page==VOICEMAIL)voicemailPage();else settingsPage();lastRender="";refresh();}
     private void aboutPage(){AboutPage p=new AboutPage(this,()->select(4),()->updates.pressed());updateButton=p.updateButton;dynamic=p.logs;flex(body,scroll(p.view),false,1);}
     private String label(String s){switch(s){case "ready":return "● 已注册";case "registering":return "◌ 注册中";case "dialing":return "● 呼叫中";case "ringing":return "● 来电";case "active":return "● 通话中";default:return snap().optBoolean("retrying")?"◌ 重连中":"○ 未注册";}}
     private TextView region;
@@ -231,10 +231,11 @@ public final class MainActivity extends Activity {
         if(nearEar==null){if(!on)return;PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);if(!pm.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK))return;nearEar=pm.newWakeLock(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK,"linefacet:call");nearEar.setReferenceCounted(false);}
         if(on!=nearEar.isHeld()){if(on)nearEar.acquire();else nearEar.release(PowerManager.RELEASE_FLAG_WAIT_FOR_NO_PROXIMITY);}
     }
-    @Override public void onBackPressed(){if(callScreen!=null&&callScreen.getVisibility()==View.VISIBLE){if(!callScreen.back())callHost.minimize();return;}if(!signedIn){super.onBackPressed();return;}if(records!=null&&records.back())return;if(full(page)){select(2);return;}if(page>4){select(4);return;}super.onBackPressed();}
+    @Override public void onBackPressed(){if(callScreen!=null&&callScreen.getVisibility()==View.VISIBLE){if(!callScreen.back())callHost.minimize();return;}if(!signedIn){super.onBackPressed();return;}if(records!=null&&records.back())return;if(page==VOICEMAIL){select(MORE);return;}if(full(page)){select(2);return;}if(page>4){select(4);return;}super.onBackPressed();}
     private RecordList records;
     private void historyPage(){records=new RecordList(this,RecordList.CALLS,this::callOptions);flex(body,records,false,1);}
     private SmsPages.Conversation chat;private SmsPages.NewMessage newSms;private String smsProgress="";private VoicemailPage voicemail;private String voicemailOpenId;
+    private void morePage(){LinearLayout list=column();add(list,entry("语音留言","查看、播放、管理服务器上的语音留言",()->select(VOICEMAIL)),match,wrap);flex(body,scroll(list),false,1);}
     private void voicemailPage(){voicemail=new VoicemailPage(this,voicemailOpenId);voicemailOpenId=null;flex(body,voicemail,false,1);}
     /** Open the voicemail page and play a specific message, from a tapped missed-call notice. */
     void openVoicemail(String id){voicemailOpenId=id;select(VOICEMAIL);}

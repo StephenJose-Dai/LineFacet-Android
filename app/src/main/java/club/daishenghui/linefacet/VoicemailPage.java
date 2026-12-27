@@ -12,7 +12,8 @@ final class VoicemailPage extends LinearLayout {
 
     VoicemailPage(MainActivity a,String openId){
         super(a);this.a=a;this.openId=openId;setOrientation(VERTICAL);
-        LinearLayout head=a.row();head.setPadding(a.dp(14),a.dp(10),a.dp(10),a.dp(10));head.setBackground(a.bg(0xfff6f6ff,0));
+        LinearLayout head=a.row();head.setPadding(a.dp(6),a.dp(10),a.dp(10),a.dp(10));head.setBackground(a.bg(0xfff6f6ff,0));head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView back=a.action("←",INK,Color.TRANSPARENT,a::onBackPressed);back.setTextSize(22);back.setContentDescription("返回");a.add(head,back,44,44);a.gap(head,2);
         head.addView(a.txt("语音留言",19,INK,true),new LayoutParams(0,-2,1));
         statusLine=a.txt("",12,SECOND,false);statusLine.setPadding(0,0,a.dp(8),0);head.addView(statusLine,new LayoutParams(-2,-2));
         head.addView(a.action("刷新",ACCENT,0xffe9eafb,this::reload),new LayoutParams(-2,-2));a.gap(head,6);
@@ -83,7 +84,7 @@ final class VoicemailPage extends LinearLayout {
 
     private void render(){
         listBox.removeAllViews();
-        if(!Voicemail.configured(a)){card("还没有设置留言服务器","填写服务器地址和令牌后，就能在手机上查看语音留言。","设置",this::config);return;}
+        if(!Voicemail.configured(a)){card("还没有设置留言服务器","点右上角的「设置」填写服务器地址和令牌，就能查看语音留言。",null,null);return;}
         if(!loadedOnce&&loading){listBox.addView(a.txt("正在加载…",14,SECOND,false),new LayoutParams(-1,-2));return;}
         if(items.isEmpty()){card("没有语音留言","有新留言时会自动出现。",null,null);return;}
         int unread=0;for(JSONObject o:items)if(!o.optBoolean("heard"))unread++;
@@ -94,7 +95,7 @@ final class VoicemailPage extends LinearLayout {
     private void card(String title,String text,String button,Runnable run){
         LinearLayout c=a.column();c.setBackground(a.bg(Color.WHITE,18));c.setPadding(a.dp(16),a.dp(16),a.dp(16),a.dp(16));
         a.add(c,a.txt(title,16,INK,true),-1,-2);a.gap(c,6);TextView t=a.txt(text,14,SECOND,false);t.setLineSpacing(a.dp(3),1);a.add(c,t,-1,-2);
-        if(button!=null){a.gap(c,12);a.add(c,a.action(button,Color.WHITE,ACCENT,run),-1,a.dp(46));}
+        if(button!=null){a.gap(c,12);TextView b=a.action(button,Color.WHITE,ACCENT,run);b.setPadding(a.dp(26),0,a.dp(26),0);a.add(c,b,-2,a.dp(42));}
         listBox.addView(c,new LayoutParams(-1,-2));
     }
     private LinearLayout row(JSONObject o){
