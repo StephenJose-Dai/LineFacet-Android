@@ -3,7 +3,7 @@ import json, tempfile, time, unittest
 from pathlib import Path
 from fakes import Bridge
 from app.sip_server import Registrar, SipServer
-from client import call_failure
+from client import call_failure, outcome
 from test_android_bridge import FakePcm
 
 class CallSetup(unittest.TestCase):
@@ -40,6 +40,30 @@ class CallSetup(unittest.TestCase):
         invites=call('geo:31.205120,121.590340;u=8');self.assertTrue(invites);self.assertTrue(all(b'\r\nGeolocation: <geo:31.205120,121.590340;u=8>\r\n' in x for x in invites))
         for bad in ((),('geo:1,2>\r\nEvil: 1',)):self.assertFalse(any(b'Geolocation' in x or b'Evil' in x for x in call(*bad)))
         text='\n'.join(t for _,t in lines);self.assertIn('INVITE sip:1202',text);self.assertIn(('info','状态 ready → dialing：正在拨号'),lines);self.assertNotIn('Digest',text);self.assertNotIn('按键 7',text)
+    def test_one_text_to_several_people(self):
+        def result():return self.snap('1201').get('message_result') or {}
+        text='长'*500;self.send('1201','messages',['1202','1203','1202'],text,'g1');self.wait(lambda:result().get('request')=='g1' and result()['finished'])
+        r=result();self.assertEqual((r['done'],r['total'],r['failed']),(3,3,['1203'])) # 1203 is not signed in; the rest still get it
+        self.wait(lambda:len(self.snap('1202')['messages'])==2);self.assertEqual({m['text'] for m in self.snap('1202')['messages']},{text})
+        self.assertEqual([m['target'].split('@')[0].replace('sip:','') for m in self.snap('1201')['messages']],['1202','1203','1202'])
+        # During a call nothing is lost: each text stays in its conversation as not sent.
+        self.send('1202','dial','1201');self.wait(lambda:self.states()==['ringing','dialing']);self.send('1201','messages',['1202','1203'],'later','g2');self.wait(lambda:result().get('request')=='g2' and result()['finished'])
+        self.assertEqual(result()['failed'],['1202','1203']);self.assertEqual([(m['text'],m['state']) for m in self.snap('1201')['messages'][:2]],[('later','未发送：通话中')]*2);self.assertEqual(self.states(),['ringing','dialing'])
+        self.send('1201','hangup');self.wait(lambda:self.states()==['ready','ready'])
+    def test_caller_hears_why_the_call_was_not_connected(self):
+        said=lambda:self.snap('1201').get('outcome') or {}
+        self.send('1201','dial','1203');self.wait(lambda:said().get('say')=='offline');first=said();self.assertEqual((first['peer'],self.snap('1201')['calls'][0]['id']),('1203',first['id']))
+        self.wait(lambda:self.states()==['ready','ready']);self.send('1201','dial','1202');self.wait(lambda:self.states()==['dialing','ringing']);self.send('1202','hangup')
+        self.wait(lambda:said()['say']=='busy');busy=said();self.assertNotEqual(busy['id'],first['id']);self.wait(lambda:self.states()==['ready','ready'])
+        # Nothing is said to a caller who gave up, nor after a conversation.
+        self.send('1201','dial','1202');self.wait(lambda:self.states()==['dialing','ringing']);self.send('1201','hangup');self.wait(lambda:self.states()==['ready','ready']);self.assertEqual(said(),busy)
+        self.send('1201','dial','1202');self.wait(lambda:self.states()==['dialing','ringing']);self.send('1202','answer');self.wait(lambda:self.states()==['active','active']);self.send('1202','hangup');self.wait(lambda:self.states()==['ready','ready']);self.assertEqual(said(),busy)
+    def test_which_announcement(self):
+        f=lambda code,rang=False:outcome(RuntimeError(f'SIP INVITE 失败：{code} x'),rang)
+        self.assertEqual([f(c) for c in (486,600,603,404,484,403,480,503,488)],['busy','busy','declined','invalid','invalid','denied','offline','line','line'])
+        self.assertEqual([f(480,True),f(408,True),outcome(TimeoutError(),True),outcome(TimeoutError(),False),outcome(OSError(),True)],['noanswer','noanswer','noanswer','line','line'])
+        raw=Path(__file__).resolve().parents[1]/'app/src/main/res/raw'
+        for x in ('busy','declined','noanswer','offline','invalid','denied','line'):self.assertTrue((raw/f'say_{x}.nlrec').is_file(),x)
     def test_offline_while_location_is_off(self):
         c=self.phones['1202'].phone.client;sent=[];send=c._transaction;c._transaction=lambda packet,*a,**k:(sent.append(bytes(packet)),send(packet,*a,**k))[1]
         self.send('1201','dial','1202');self.wait(lambda:self.states()==['dialing','ringing'])

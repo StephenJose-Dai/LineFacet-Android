@@ -59,6 +59,13 @@ final class ToneLibrary {
             p.prepare();return p;
         }catch(IOException|RuntimeException e){p.release();throw e;}
     }
+    private static final String[] SAY={"busy","declined","noanswer","offline","invalid","denied"};
+    private static final int[] SAY_RES={R.raw.say_busy,R.raw.say_declined,R.raw.say_noanswer,R.raw.say_offline,R.raw.say_invalid,R.raw.say_denied};
+    /** Announcement for a call that was not connected, in the earpiece like the call itself. */
+    static MediaPlayer say(Context c,String what)throws IOException{
+        int id=R.raw.say_line;for(int i=0;i<SAY.length;i++)if(SAY[i].equals(what))id=SAY_RES[i];
+        MediaPlayer p=new MediaPlayer();try{p.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());p.setDataSource(BuiltinAudio.source(c,id));p.prepare();return start(p,false);}catch(IOException|RuntimeException e){p.release();throw e;}
+    }
     /** Settings preview: started by the user, so it uses media volume and also works in silent or vibrate mode. */
     static MediaPlayer preview(Context c,String kind,String id)throws IOException{return start(prepare(c,kind,id,media()),false);}
     static MediaPlayer play(Context c,String kind,String id,boolean loop)throws IOException{return start(prepare(c,kind,id),loop);}

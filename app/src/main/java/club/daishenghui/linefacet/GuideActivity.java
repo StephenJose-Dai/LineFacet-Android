@@ -1,20 +1,22 @@
 package club.daishenghui.linefacet;
 import android.app.Activity;import android.content.res.Configuration;import android.graphics.*;import android.graphics.drawable.GradientDrawable;import android.os.*;import android.view.*;import android.widget.*;
 
-/** Introduction after the first sign-in: one page for each main function. Can be opened again from the settings. */
+/** Introduction after the first sign-in: one page for each main function. Shown again after an update. */
 public final class GuideActivity extends Activity {
     static final String[][] PAGES={
         {"登录成功，欢迎使用","右上角显示“已注册”就可以打电话、收发短信了。断网或切换网络后会自动重新连接，不用再登录。"},
         {"输入数字就能找到人","在拨号页按姓名首字母对应的数字键，例如张三是 Z、S，按 97 就会出现。点一下名字直接呼出。"},
         {"拨打国外号码","长按 0 输入 +，再输入国家码和号码，例如日本是 +81。也可以点“拨打国外号码”选择国家。需要线路已开通国际长途。"},
         {"给联系人换上头像和铃声","每个联系人都可以设置头像、来电铃声和等待音，不看手机也知道是谁打来的。"},
-        {"短信和通话录音","短信页可以搜索和回复。通话时点“录音”，或在设置里打开自动录音，在通话记录里播放和导出。录音前请告知对方。"},
+        {"短信和通话录音","同一个号码的短信归在一起，点右下角的＋可以发给多个人。通话时点“录音”，或在设置里打开自动录音，在通话记录里播放和导出。录音前请告知对方。"},
         {"自己决定拦截谁","在“设置 > 骚扰拦截”添加号码、号段或短信关键词。点开通话或短信记录，也能直接加入黑名单。"},
         {"最后一步，不漏接电话","请允许 LineFacet 在后台运行，锁屏时才能及时收到来电。小米、华为、OPPO、vivo 手机还要打开自启动。\n从最近任务中划掉 LineFacet 就会退出，退出后收不到来电。"}};
     private static final int[][] COLORS={{0xff376de9,0xff8051f6},{0xff5a5cf0,0xffa04fe8},{0xff1e7fd6,0xff4a5ff0},{0xffd9578f,0xff8a4ff0},{0xff3a6be8,0xff19a5a0},{0xff4b3fc4,0xffb0489f},{0xff2b3a8f,0xff6a45d8}};
     private int page;private LinearLayout root,moving;private Art art;private TextView title,text,back,next,skip,allow;private LinearLayout dots;private float downX,downY;private final Handler ui=new Handler(Looper.getMainLooper());
     /** A call has to be answered on the main page behind this one. */
     private final Runnable watch=new Runnable(){public void run(){if(CallIsland.visibleFor(PhoneService.snapshot.optString("state"))){finish();return;}ui.postDelayed(this,400);}};
+    /** Shown once after installing and once after every update. */
+    static boolean seen(android.content.Context c){return BuildConfig.VERSION_NAME.equals(c.getSharedPreferences("linefacet",MODE_PRIVATE).getString("guide_version",""));}
     private int dp(float x){return (int)(getResources().getDisplayMetrics().density*x+.5f);}
     @Override protected void onCreate(Bundle saved){
         super.onCreate(saved);if(saved!=null)page=saved.getInt("page");getWindow().setStatusBarColor(Color.TRANSPARENT);getWindow().setNavigationBarColor(Color.TRANSPARENT);getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);setContentView(build());show(0);
@@ -39,7 +41,7 @@ public final class GuideActivity extends Activity {
     }
     private void allowed(){boolean ok=KeepAlive.unrestricted(this);allow.setText(ok?"✓ 已允许":"允许后台运行");allow.setEnabled(!ok);allow.setAlpha(ok?.7f:1);}
     private void go(int by){int to=page+by;if(to>=PAGES.length){done();return;}if(to<0)return;page=to;show(by);}
-    private void done(){getSharedPreferences("linefacet",MODE_PRIVATE).edit().putBoolean("guide_seen",true).apply();finish();}
+    private void done(){getSharedPreferences("linefacet",MODE_PRIVATE).edit().putString("guide_version",BuildConfig.VERSION_NAME).apply();finish();}
     @Override public boolean dispatchTouchEvent(MotionEvent e){
         if(e.getActionMasked()==MotionEvent.ACTION_DOWN){downX=e.getX();downY=e.getY();}
         else if(e.getActionMasked()==MotionEvent.ACTION_UP){float x=e.getX()-downX,y=e.getY()-downY;if(Math.abs(x)>dp(60)&&Math.abs(x)>2*Math.abs(y)){if(x>0||page<PAGES.length-1)go(x<0?1:-1);e.setAction(MotionEvent.ACTION_CANCEL);}}

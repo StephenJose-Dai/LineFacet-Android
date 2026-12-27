@@ -12,7 +12,7 @@ public final class CallIsland extends View {
     private final float density,scaledDensity;
     private final float[] levels=new float[7], smooth=new float[7];
     private static final int GREEN=0xff55df81;
-    private String state="",caption="";
+    private String state="",caption="",ended="";
     private int seconds;
     private long anchor;
     private boolean muted,held;
@@ -21,8 +21,8 @@ public final class CallIsland extends View {
     public void update(JSONObject snap){
         String s=snap.optString("state");int t=snap.optInt("timer");
         if(!s.equals(state)||t!=seconds){seconds=t;anchor=android.os.SystemClock.elapsedRealtime();}
-        state=s;muted=snap.optBoolean("muted");held=snap.optBoolean("held");
-        String desc=state.equals("ringing")?"来电":state.equals("dialing")?"呼叫中":held?"通话保持":"通话中";
+        ended=snap.optString("ended");state=s;muted=snap.optBoolean("muted");held=snap.optBoolean("held");
+        String desc=state.equals("ringing")?"来电":state.equals("dialing")?ended.isEmpty()?"呼叫中":ended:held?"通话保持":"通话中";
         String peer=snap.optString("peer");String next=desc+(peer.isEmpty()?"":"，"+peer)+"，点击返回电话";
         if(!next.equals(caption)){caption=next;setContentDescription(next);}
         if(!"active".equals(state))java.util.Arrays.fill(smooth,0);
@@ -37,7 +37,7 @@ public final class CallIsland extends View {
         c.drawArc(left,cy-9*scale,left+17*scale,cy+8*scale,85,105,false,p);
         c.drawLine(left+1.1f*scale,cy-2*scale,left+4.1f*scale,cy-6*scale,p);c.drawLine(left+8*scale,cy+7*scale,left+12*scale,cy+4*scale,p);
         p.setStyle(Paint.Style.FILL);p.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));p.setTextSize(Math.min(13*scaledDensity,15*scale));p.setColor(GREEN);
-        String label=state.equals("ringing")?"来电":state.equals("dialing")?"呼叫中":held?"保持":duration();
+        String label=state.equals("ringing")?"来电":state.equals("dialing")?ended.isEmpty()?"呼叫中":"未接通":held?"保持":duration();
         if(held&&"active".equals(state))label=duration()+" · 保持";
         float tx=left+22*scale;float waveWidth=35*scale;float start=w-13*scale-waveWidth;
         while(p.measureText(label)>start-tx-5*scale&&p.getTextSize()>9*scale)p.setTextSize(p.getTextSize()-scale);

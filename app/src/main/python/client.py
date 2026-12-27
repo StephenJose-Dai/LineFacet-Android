@@ -197,7 +197,16 @@ class Recording:
                 data=(size-44)&~1
                 h.seek(4);h.write(struct.pack('<I',36+data));h.seek(40);h.write(struct.pack('<I',data))
 
-CALL_FAILURES={401:'分机认证失败',403:'服务器不允许这次呼叫',404:'号码不存在',407:'分机认证失败',408:'对方无应答',480:'对方未注册、不在线或暂时无法接听',484:'号码不完整',486:'对方正忙',488:'双方语音格式不兼容',503:'服务器或线路暂时不可用',600:'对方正忙',603:'对方已拒接',604:'号码不存在'}
+CALL_FAILURES={401:'分机认证失败',403:'服务器不允许这次呼叫',404:'号码不存在',407:'分机认证失败',408:'对方无应答',480:'对方未注册、不在线或暂时无法接听',484:'号码不完整',486:'对方正忙',488:'服务器不接受这次通话的语音设置',503:'服务器或线路暂时不可用',600:'对方正忙',603:'对方已拒接',604:'号码不存在'}
+def needs_udp(e,transport):
+    """The server connects calls to mobile lines only for phones signed in over UDP."""
+    return transport!='UDP' and 'INVITE 失败：488' in str(e)
+def outcome(e,rang):
+    """Which announcement the caller hears (say_*.nlrec). rang: the other side was already ringing."""
+    if isinstance(e,TimeoutError):return 'noanswer' if rang else 'line'
+    m=re.search(r'INVITE 失败：(\d{3})',str(e));code=int(m[1]) if m else 0
+    if code in (408,480,487):return 'noanswer' if rang else 'offline'
+    return {486:'busy',600:'busy',603:'declined',404:'invalid',410:'invalid',484:'invalid',604:'invalid',403:'denied'}.get(code,'line')
 def call_failure(e):
     m=re.search(r'INVITE 失败：(\d{3})',str(e));why=CALL_FAILURES.get(int(m[1])) if m else None
     return f'{why}（SIP {m[1]}）' if why else str(e)
@@ -387,8 +396,9 @@ class Phone(threading.Thread):
             self.open_media(d,p,res)
         except Exception as e:
             if isinstance(e,OSError) and self.client:self.client.refresh_due_at=0
+            if not isinstance(e,CallCancelled) and not needs_udp(e,self.config.get('transport','UDP')):self.emit('outcome',{'id':self.call,'peer':target,'say':outcome(e,self.ringing_at is not None)})
             self.abort_call(e)
-            if not isinstance(e,CallCancelled):self.log(f'呼叫失败：{e}','warn')
+            if not isinstance(e,CallCancelled):self.log(f"呼叫失败：{e} · {self.config.get('transport','')} · 本机 {self.client.local_host if self.client else ''} · 语音地址 {self.client.seen_host or self.client.local_host if self.client else ''}",'warn')
         finally:
             if early:early.close()
             if res:res.close()
@@ -401,7 +411,8 @@ class Phone(threading.Thread):
         finally:
             if res:res.close()
     def abort_call(self,e):
-        reason='已取消' if isinstance(e,CallCancelled) else '呼叫失败：'+call_failure(e)
+        udp=needs_udp(e,self.config.get('transport','UDP'));reason='已取消' if isinstance(e,CallCancelled) else '呼叫失败：'+('服务器要求使用 UDP 通话（SIP 488）' if udp else call_failure(e))
+        if udp:self.emit('needs_udp',time.time())
         c=self.client
         try:
             if c and c.pending_incoming:c.reject_incoming()
@@ -433,6 +444,23 @@ class Phone(threading.Thread):
         if self.call:self.history.update(self.call,state=reason,end=now(),duration=int(time.monotonic()-self.started_at) if self.started_at is not None else 0)
         self.call=None;self.started_at=None;self.emit('refresh');self.emit('peer','');self.status('ready' if self.client and self.client.registered else 'offline',reason)
         if self.network_changed:self.commands.put(('reconnect',()))
+    def messages(self,targets,text,request_id):
+        """One text to several people, one after the other, so that calls and new messages are still noticed in between."""
+        self.commands.put(('send_next',({'left':list(targets),'total':len(targets),'failed':[],'text':text,'request':request_id},)))
+    def send_next(self,job):
+        target=job['left'].pop(0);ok=False
+        try:
+            try:self.require_ready()
+            except Exception:
+                # Kept in the conversation, so that it can be sent again.
+                self.history.put('message',call_id='',account=self.config.get('user',''),source=self.config.get('user',''),target=target,direction='呼出',text=job['text'],state='未发送：'+('通话中' if self.call else '未连接服务器'),end=now());raise
+            code=self.client.send_message(target,job['text']);ok=200<=code<300;self.log(f'MESSAGE SIP {code}')
+        except Exception as e:
+            self.log(f'短信发送失败：{e}','warn')
+            if isinstance(e,OSError) and self.client:self.client.refresh_due_at=0
+        if not ok:job['failed'].append(target)
+        self.emit('message_result',{'request':job['request'],'done':job['total']-len(job['left']),'total':job['total'],'finished':not job['left'],'failed':list(job['failed'])});self.emit('refresh')
+        if job['left']:self.commands.put(('send_next',(job,)))
     def message(self,target,text,request_id=None):
         try:
             self.require_ready();code=self.client.send_message(target,text)

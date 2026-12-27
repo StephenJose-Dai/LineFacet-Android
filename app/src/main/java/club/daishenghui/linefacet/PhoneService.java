@@ -7,7 +7,7 @@ public final class PhoneService extends Service {
     public static volatile PhoneService instance;
     public static volatile JSONObject snapshot=new JSONObject();
     private final ScheduledExecutorService worker=Executors.newSingleThreadScheduledExecutor();
-    private PyObject bridge;private volatile boolean closing;private String lastShown="",lastState="";private boolean vibrating;private PowerManager.WakeLock screen;private int lastError=0;
+    private volatile PyObject bridge;/** Commands do not wait for the regular reading of the state. */private final ExecutorService quick=Executors.newSingleThreadExecutor();private volatile boolean closing;private String lastShown="",lastState="";private boolean vibrating;private PowerManager.WakeLock screen;private int lastError=0;
     /** One-time text for the screen, e.g. why a command failed. */
     static volatile String problem="";
     private volatile boolean configured=false,networkLost=false;private PowerManager.WakeLock cpu;private android.net.wifi.WifiManager.WifiLock wifi;private volatile android.net.Network network;
@@ -19,7 +19,7 @@ public final class PhoneService extends Service {
     static void activityStopped(){visibleActivities=Math.max(0,visibleActivities-1);}
     private final Handler ui=new Handler(Looper.getMainLooper());
     private CallIsland overlay;private WindowManager windows;
-    private final Runnable overlayTick=new Runnable(){public void run(){if(!closing){syncOverlay();ui.postDelayed(this,250);}}};
+    private final Runnable overlayTick=new Runnable(){public void run(){if(!closing){syncOverlay();syncNotice();ui.postDelayed(this,250);}}};
     private void syncOverlay(){
         JSONObject s=snapshot;
         boolean enabled=getSharedPreferences("linefacet",MODE_PRIVATE).getBoolean("call_island_overlay",false);
@@ -39,7 +39,7 @@ public final class PhoneService extends Service {
     @Override public void onCreate(){super.onCreate();instance=this;audio=(AudioManager)getSystemService(AUDIO_SERVICE);channels();watchNetwork();registerReceiver(locationSwitch,new IntentFilter(android.location.LocationManager.PROVIDERS_CHANGED_ACTION));ui.post(overlayTick);}
     /** The connection itself runs as "special use", which may start at boot; the microphone type is added whenever Android allows it. */
     private boolean promote(){
-        Notification n=notification(snapshot);
+        Notification n=notification(resting(snapshot));
         try{
             if(Build.VERSION.SDK_INT<30){startForeground(11,n);return true;}
             int place=Position.allowed(this)?android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION:0;
@@ -66,7 +66,7 @@ public final class PhoneService extends Service {
     static void report(boolean force){PhoneService s=instance;if(s!=null&&s.configured&&!s.closing)s.ui.post(()->s.sendReport(force));}
     private void sendReport(boolean force){
         if(closing)return;String now=Position.report(this),net=Position.network(this),all=net+"\n"+now;long time=SystemClock.elapsedRealtime();
-        if(!force&&(all.equals(reported)||now.startsWith("state=on")&&place.startsWith("state=on")&&time-reportedAt<10_000))return;
+        if(!force&&(all.equals(reported)||now.startsWith("state=on")&&place.startsWith("state=on")&&time-reportedAt<(Position.urgent()?10_000:60_000)))return;
         reported=all;place=now;reportedAt=time;command("report",new JSONArray().put(net).put(now).put(!inCall||Position.urgent()));// Not in the middle of an ordinary call.
     }
     /** Without location the phone is offline: no calls and no messages. The account is kept to connect again as soon as location is back. */
@@ -111,7 +111,50 @@ public final class PhoneService extends Service {
     }
     private boolean started;
     private int sticky(){return KeepAlive.enabled(this)&&!KeepAlive.quit(this)?START_STICKY:START_NOT_STICKY;}
-    public void command(String name,JSONArray args){if(closing)return;worker.execute(()->{try{if(bridge==null)throw new IllegalStateException("SIP 引擎未启动");bridge.callAttr("submit",name,args.toString());}catch(Exception e){fail(e);}});}
+    public void command(String name,JSONArray args){if(closing)return;if(name.equals("hangup")&&ended!=null){finishSaying();return;}try{(bridge==null?worker:quick).execute(()->{try{if(bridge==null)throw new IllegalStateException("SIP 引擎未启动");bridge.callAttr("submit",name,args.toString());}catch(Exception e){fail(e);}});}catch(RejectedExecutionException ignored){}}
+    private volatile long dialledAt;private String dialledTo="",lastCall="";
+    /** Shows the call at once. The engine needs a moment to report it, and a button without effect would be pressed again. */
+    synchronized boolean dial(String number,String place){
+        if(!snapshot.optString("state").equals("ready"))return false;lastCall=newestCall(snapshot);dialledTo=number;dialledAt=SystemClock.elapsedRealtime();snapshot=dialling(snapshot);command("dial",new JSONArray().put(number).put(place));return true;
+    }
+    private static String newestCall(JSONObject s){JSONArray a=s.optJSONArray("calls");JSONObject o=a==null?null:a.optJSONObject(0);return o==null?"":o.optString("id");}
+    private JSONObject dialling(JSONObject s){try{return new JSONObject(s.toString()).put("state","dialing").put("detail","正在拨号").put("peer",dialledTo).put("timer",0);}catch(JSONException e){return s;}}
+    /** Keeps showing the call until the engine has taken it over, has refused it or does not answer. */
+    private synchronized JSONObject settled(JSONObject s){
+        if(dialledAt==0)return s;boolean taken=!s.optString("state").equals("ready")||!newestCall(s).equals(lastCall),refused=s.optJSONObject("error")!=null&&s.optJSONObject("error").optInt("id")!=lastError;
+        if(taken||refused||SystemClock.elapsedRealtime()-dialledAt>8000){dialledAt=0;return s;}return dialling(s);
+    }
+    /** Why an outgoing call was not connected: spoken to the caller like on any telephone network, with the call screen still open. */
+    private volatile JSONObject ended,plain;private volatile long endedAt;private String lastOutcome="";private MediaPlayer sayTone;private JSONObject saying;
+    static String outcome(String say){switch(say){case "busy":return "对方正忙";case "declined":return "对方已拒接";case "noanswer":return "无人接听";case "offline":return "暂时无法接通";case "invalid":return "号码不存在";case "denied":return "没有拨打权限";default:return "线路暂时无法使用";}}
+    private JSONObject announced(JSONObject s)throws JSONException{
+        plain=s;JSONObject o=s.optJSONObject("outcome");String state=s.optString("state");
+        // Emergency calls get a way to dial again at once instead.
+        if(o!=null&&!o.optString("id").equals(lastOutcome)){lastOutcome=o.optString("id");if(!Numbers.emergency(o.optString("peer"))){endedAt=SystemClock.elapsedRealtime();ended=o;}}
+        JSONObject now=ended;if(now==null)return s;if(CallIsland.visibleFor(state)||SystemClock.elapsedRealtime()-endedAt>12_000){ended=null;return s;}
+        return new JSONObject(s.toString()).put("state","dialing").put("peer",now.optString("peer")).put("timer",0).put("ringback",false).put("ended",outcome(now.optString("say")));
+    }
+    private void finishSaying(){ended=null;JSONObject s=plain;if(s!=null)snapshot=s;ui.post(this::syncSay);}
+    private void syncSay(){
+        JSONObject now=ended;if(now==saying)return;ToneLibrary.release(sayTone);sayTone=null;saying=now;if(now==null)return;
+        try{MediaPlayer p=ToneLibrary.say(this,now.optString("say"));sayTone=p;p.setOnCompletionListener(x->{if(ended==now)finishSaying();});}catch(Exception e){AppLog.w("无法播放提示语音",e);endedAt=SystemClock.elapsedRealtime()-9000;}
+    }
+    /** Set by the call screen while it shows a ringing call: a banner above it would only repeat the same. */
+    static volatile boolean callShown;private boolean noticed,noticedBefore;private long shownAt;
+    private void syncNotice(){
+        NotificationManager nm=getSystemService(NotificationManager.class);long now=SystemClock.elapsedRealtime();
+        if(!"ringing".equals(snapshot.optString("state"))){if(noticed)nm.cancel(12);noticed=noticedBefore=false;shownAt=0;return;}
+        if(shownAt==0)shownAt=visibleActivities>0?now:now-900; // An open app shows the call by itself in a moment.
+        if(callShown&&visibleActivities>0){shownAt=now;if(noticed){nm.cancel(12);noticed=false;}return;}
+        if(noticed||now-shownAt<900)return;PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);if(noticedBefore&&!pm.isInteractive())return;
+        noticed=noticedBefore=true;try{nm.notify(12,notification(snapshot));}catch(SecurityException ignored){}
+    }
+    /** The lasting notification of the connection says nothing about a ringing call; that one has its own. */
+    private static JSONObject resting(JSONObject s){if(!"ringing".equals(s.optString("state")))return s;try{return new JSONObject().put("state","ready");}catch(JSONException e){return s;}}
+    /** The server takes calls to mobile lines only over UDP; the user has agreed to change. */
+    void useUdp(){
+        if(account==null)return;try{int port=account.optInt("port",5060);if("TLS".equals(account.optString("transport"))&&port==5061)port=5060;account.put("transport","UDP").put("port",port);getSharedPreferences("linefacet",MODE_PRIVATE).edit().putString("transport","UDP").putString("port",""+port).apply();AppLog.i("改用 UDP 连接");connect();}catch(JSONException ignored){}
+    }
     interface EngineCall {void run(PyObject bridge)throws Exception;}
     /** Runs on the engine's own thread; otherwise() runs instead when the engine is not available. False when the service is ending. */
     boolean engine(EngineCall call,Runnable otherwise){
@@ -119,7 +162,7 @@ public final class PhoneService extends Service {
     }
     private void fail(Exception e){problem=e.getMessage()==null?e.getClass().getSimpleName():e.getMessage();error(e);}
     private void error(Exception e){try{JSONObject s=new JSONObject(snapshot.toString());s.put("detail",e.getMessage());snapshot=s;}catch(Exception ignored){}}
-    private void poll(){if(bridge==null||closing)return;try{JSONObject s=new JSONObject(bridge.callAttr("snapshot").toString());snapshot=s;ui.post(()->{if(!closing){syncRing(s.optString("state"),s.optString("peer"));syncWait(s);notifyMessages(s);}});JSONObject problems=s.optJSONObject("error");if(problems!=null&&problems.optInt("id")!=lastError){lastError=problems.optInt("id");problem=problems.optString("text");}String state=s.optString("state"),shown=state+"|"+s.optString("peer")+"|"+s.optBoolean("retrying")+"|"+suspended;if(state.equals("active"))shown+="|"+s.optInt("timer")+s.optBoolean("held")+s.optBoolean("recording");final boolean entered=!state.equals(lastState);if(entered&&CallIsland.visibleFor(lastState)&&!CallIsland.visibleFor(state)){JSONArray calls=s.optJSONArray("calls");if(calls!=null&&calls.length()>0)Recordings.convert(this,calls.getJSONObject(0));}if(entered&&state.equals("ready"))SignIn.set(this,true);if(entered&&!CallIsland.visibleFor(state)&&KeepAlive.quit(this))ui.post(this::end);else if(entered)ui.post(this::checkLocation);lastState=state;if(!lastShown.equals(shown)){lastShown=shown;new Handler(Looper.getMainLooper()).post(()->{if(closing)return;if(entered){routeFor(state);if(state.equals("ringing"))wakeForCall();else if(screen!=null&&screen.isHeld())screen.release();if(state.equals("ready"))Backdrops.prepare(this);}NotificationManager nm=getSystemService(NotificationManager.class);if("ringing".equals(state)){nm.notify(12,notification(s));}else{nm.cancel(12);nm.notify(11,notification(s));}});}}catch(Exception e){error(e);}}
+    private void poll(){if(bridge==null||closing)return;try{JSONObject s=announced(settled(new JSONObject(bridge.callAttr("snapshot").toString())));snapshot=s;ui.post(()->{if(!closing){syncNotice();syncSay();syncRing(s.optString("state"),s.optString("peer"));syncWait(s);notifyMessages(s);}});JSONObject problems=s.optJSONObject("error");if(problems!=null&&problems.optInt("id")!=lastError){lastError=problems.optInt("id");problem=problems.optString("text");}String state=s.optString("state"),shown=state+"|"+s.optString("peer")+"|"+s.optBoolean("retrying")+"|"+suspended;if(state.equals("active"))shown+="|"+s.optInt("timer")+s.optBoolean("held")+s.optBoolean("recording");final boolean entered=!state.equals(lastState);if(entered&&CallIsland.visibleFor(lastState)&&!CallIsland.visibleFor(state)){JSONArray calls=s.optJSONArray("calls");if(calls!=null&&calls.length()>0)Recordings.convert(this,calls.getJSONObject(0));}if(entered&&state.equals("ready"))SignIn.set(this,true);if(entered&&!CallIsland.visibleFor(state)&&KeepAlive.quit(this))ui.post(this::end);else if(entered)ui.post(this::checkLocation);lastState=state;if(!lastShown.equals(shown)){lastShown=shown;new Handler(Looper.getMainLooper()).post(()->{if(closing)return;if(entered){routeFor(state);if(state.equals("ringing"))wakeForCall();else if(screen!=null&&screen.isHeld())screen.release();if(state.equals("ready"))Backdrops.prepare(this);}NotificationManager nm=getSystemService(NotificationManager.class);nm.notify(11,notification(resting(s)));});}}catch(Exception e){error(e);}}
     private void syncRing(String state,String peer){
         boolean ringing="ringing".equals(state);syncVibration(ringing);if(!ringing||!ToneLibrary.audible(this)){ToneLibrary.release(ringtone);ringtone=null;ringId=ringPeer="";return;}
         if(!ringId.isEmpty()&&peer.equals(ringPeer))return;ToneLibrary.release(ringtone);ringtone=null;ringPeer=peer;ringId=toneFor(peer,ToneLibrary.RING);ringtone=loop(ToneLibrary.RING,ringId);
@@ -155,8 +198,8 @@ public final class PhoneService extends Service {
         if(suspended)return new String[]{"请开启定位","定位已关闭，收不到电话和短信"};
         switch(s.optString("state","registering")){
             case "active":return new String[]{"通话中 · "+who,extra+"已通话 "+clock(s.optInt("timer"))+(s.optBoolean("held")?" · 保持中":"")+(s.optBoolean("recording")?" · 录音中":"")};
-            case "dialing":return new String[]{"呼叫中 · "+who,name.isEmpty()?"点击返回通话界面":number};
-            case "ringing":return new String[]{"来电 · "+who,extra+"点击接听"};
+            case "dialing":if(!s.optString("ended").isEmpty())return new String[]{s.optString("ended")+" · "+who,number};return new String[]{"呼叫中 · "+who,name.isEmpty()?"点击返回通话界面":number};
+            case "ringing":return new String[]{"来电 · "+who,name.isEmpty()?"点击查看":number};
             case "ready":return new String[]{"LineFacet","在线"+(user.isEmpty()?"":" · "+user)};
             case "registering":return new String[]{"LineFacet","正在连接…"};
             default:return new String[]{"LineFacet",s.optBoolean("retrying")?"离线，正在自动重连":"离线"};
@@ -174,11 +217,11 @@ public final class PhoneService extends Service {
         boolean on=ringing&&ToneLibrary.mayVibrate(this,"vibrate_ring");if(on==vibrating)return;vibrating=on;
         if(on)ToneLibrary.vibrate(this,new long[]{0,1000,1000},0,AudioAttributes.USAGE_NOTIFICATION_RINGTONE);else ((Vibrator)getSystemService(VIBRATOR_SERVICE)).cancel();
     }
-    private Notification notification(JSONObject s){String st=s.optString("state","offline");boolean ringing=st.equals("ringing");String[] text=summary(s);Notification.Builder b=Build.VERSION.SDK_INT>=26?new Notification.Builder(this,ringing?CALL_CHANNEL:CHANNEL):new Notification.Builder(this);b.setSmallIcon(android.R.drawable.sym_call_incoming).setContentTitle(text[0]).setContentText(text[1]).setLargeIcon(CallIsland.visibleFor(st)?Avatars.icon(this,s.optString("peer")):null).setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false).setContentIntent(PendingIntent.getActivity(this,1,new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra("open_dialer",CallIsland.visibleFor(st)),PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE));if(ringing){b.setCategory(Notification.CATEGORY_CALL).setVisibility(Notification.VISIBILITY_PUBLIC).setFullScreenIntent(openCall(),true).addAction(new Notification.Action.Builder(android.R.drawable.sym_call_incoming,"接听",action("ANSWER",2)).build());}if(ringing||st.equals("active")||st.equals("dialing"))b.addAction(new Notification.Action.Builder(android.R.drawable.sym_call_missed,"结束",action("HANGUP",3)).build());else b.addAction(new Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel,"退出",action("QUIT",4)).build());return b.build();}
+    private Notification notification(JSONObject s){String st=s.optString("state","offline");boolean ringing=st.equals("ringing");String[] text=summary(s);Notification.Builder b=Build.VERSION.SDK_INT>=26?new Notification.Builder(this,ringing?CALL_CHANNEL:CHANNEL):new Notification.Builder(this);b.setSmallIcon(android.R.drawable.sym_call_incoming).setContentTitle(text[0]).setContentText(text[1]).setLargeIcon(CallIsland.visibleFor(st)?Avatars.icon(this,s.optString("peer")):null).setOngoing(true).setVisibility(CallIsland.visibleFor(st)?Notification.VISIBILITY_PUBLIC:Notification.VISIBILITY_SECRET).setOnlyAlertOnce(true).setShowWhen(false).setContentIntent(PendingIntent.getActivity(this,1,new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra("open_dialer",CallIsland.visibleFor(st)),PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE));if(ringing){b.setCategory(Notification.CATEGORY_CALL).setFullScreenIntent(openCall(),true).addAction(new Notification.Action.Builder(android.R.drawable.sym_call_incoming,"接听",action("ANSWER",2)).build());}if(ringing||st.equals("active")||st.equals("dialing"))b.addAction(new Notification.Action.Builder(android.R.drawable.sym_call_missed,ringing?"拒接":"结束",action("HANGUP",3)).build());else b.addAction(new Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel,"退出",action("QUIT",4)).build());return b.build();}
     /** The user signed out: stay offline until the next registration. */
     public void disconnectAndStop(){if(closing)return;KeepAlive.online(this,false);SignIn.set(this,false);end();}
-    private void end(){if(closing)return;closing=true;ui.removeCallbacks(watch);Position.serve(this,false);syncVibration(false);ui.removeCallbacks(overlayTick);removeOverlay();stopWait();ToneLibrary.release(ringtone);ringtone=null;ToneLibrary.release(messageTone);messageTone=null;worker.execute(()->{try{if(bridge!=null)bridge.callAttr("shutdown");}catch(Exception ignored){}finally{new Handler(Looper.getMainLooper()).post(()->{stopForeground(true);stopSelf();});}});}
-    @Override public void onDestroy(){closing=true;syncVibration(false);if(screen!=null&&screen.isHeld())screen.release();holdAwake();try{((android.net.ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE)).unregisterNetworkCallback(networkCallback);}catch(RuntimeException ignored){}try{unregisterReceiver(locationSwitch);}catch(RuntimeException ignored){}boolean quit=KeepAlive.quit(this);if(!quit)KeepAlive.schedule(this,3000);ui.removeCallbacks(watch);Position.serve(this,false);ui.removeCallbacks(overlayTick);removeOverlay();VoiceLevels.clear(true);VoiceLevels.clear(false);instance=null;stopWait();ToneLibrary.release(ringtone);ringtone=null;ToneLibrary.release(messageTone);messageTone=null;if(inCall){audio.setSpeakerphoneOn(false);audio.setMode(oldMode);}getSystemService(NotificationManager.class).cancel(12);worker.shutdown();try{snapshot=new JSONObject(snapshot.toString()).put("state","offline").put("detail","未注册").put("peer","").put("timer",0).put("incoming_events",new JSONArray());}catch(Exception ignored){}super.onDestroy();
+    private void end(){if(closing)return;closing=true;ui.removeCallbacks(watch);Position.serve(this,false);syncVibration(false);ui.removeCallbacks(overlayTick);removeOverlay();stopWait();ToneLibrary.release(sayTone);sayTone=null;ToneLibrary.release(ringtone);ringtone=null;ToneLibrary.release(messageTone);messageTone=null;worker.execute(()->{try{if(bridge!=null)bridge.callAttr("shutdown");}catch(Exception ignored){}finally{new Handler(Looper.getMainLooper()).post(()->{stopForeground(true);stopSelf();});}});}
+    @Override public void onDestroy(){closing=true;syncVibration(false);if(screen!=null&&screen.isHeld())screen.release();holdAwake();try{((android.net.ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE)).unregisterNetworkCallback(networkCallback);}catch(RuntimeException ignored){}try{unregisterReceiver(locationSwitch);}catch(RuntimeException ignored){}boolean quit=KeepAlive.quit(this);if(!quit)KeepAlive.schedule(this,3000);ui.removeCallbacks(watch);Position.serve(this,false);ui.removeCallbacks(overlayTick);removeOverlay();VoiceLevels.clear(true);VoiceLevels.clear(false);instance=null;stopWait();ToneLibrary.release(sayTone);sayTone=null;ToneLibrary.release(ringtone);ringtone=null;ToneLibrary.release(messageTone);messageTone=null;if(inCall){audio.setSpeakerphoneOn(false);audio.setMode(oldMode);}getSystemService(NotificationManager.class).cancel(12);worker.shutdown();quick.shutdown();try{snapshot=new JSONObject(snapshot.toString()).put("state","offline").put("detail","未注册").put("peer","").put("timer",0).put("incoming_events",new JSONArray());}catch(Exception ignored){}super.onDestroy();
         // Leaves nothing of the app in memory, unless the user has opened it again meanwhile.
         if(quit){Context c=getApplicationContext();new Handler(Looper.getMainLooper()).postDelayed(()->{if(instance==null&&visibleActivities==0&&KeepAlive.quit(c)){AppLog.flush();android.os.Process.killProcess(android.os.Process.myPid());}},1500);}
     }

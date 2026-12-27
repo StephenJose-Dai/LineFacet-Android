@@ -1,0 +1,99 @@
+package club.daishenghui.linefacet;
+import android.graphics.Color;import android.text.*;import android.view.*;import android.view.inputmethod.EditorInfo;import android.widget.*;import org.json.JSONObject;import java.util.*;
+
+/** One conversation, and the page for a new message. Each fills the whole screen. */
+final class SmsPages {
+    private static final int INK=0xff202445,SECOND=0xff666b8c,ACCENT=0xff634af1,RED=0xffdc465d,MINE=0xffdcd8ff;
+    private SmsPages(){}
+    interface Send {void to(String text);}
+    private static LinearLayout head(MainActivity a,Runnable back){LinearLayout h=a.row();h.setPadding(a.dp(6),a.dp(6),a.dp(10),a.dp(6));h.setBackground(a.gradient(0xff376de9,0xff8051f6,0));TextView b=a.action("←",Color.WHITE,Color.TRANSPARENT,back);b.setTextSize(24);b.setContentDescription("返回");a.add(h,b,48,48);return h;}
+
+    /** Text field with counter and send button at the bottom. The draft is kept while other pages are open. */
+    static final class Composer extends LinearLayout {
+        final EditText text;private final TextView send,count;private final MainActivity a;
+        Composer(MainActivity a,String draft,Send run){
+            super(a);this.a=a;setOrientation(VERTICAL);setBackground(a.bg(0xfffafaff,0));setPadding(a.dp(10),a.dp(6),a.dp(10),a.dp(8));count=a.txt("",12,SECOND,false);count.setGravity(Gravity.END);count.setPadding(0,0,a.dp(58),a.dp(4));a.add(this,count,-1,-2);
+            LinearLayout line=a.row();line.setGravity(Gravity.BOTTOM);text=a.capsule("短信",a.draft(draft));text.setSingleLine(false);text.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE);text.setMaxLines(6);text.setVerticalScrollBarEnabled(true);text.setPadding(a.dp(18),a.dp(12),a.dp(18),a.dp(12));line.addView(text,new LayoutParams(0,-2,1));a.gap(line,8);
+            send=a.action("↑",Color.WHITE,ACCENT,()->{String s=text.getText().toString();if(s.trim().isEmpty())return;if(s.length()>Chats.LIMIT){a.toast("最多 "+Chats.LIMIT+" 字，已超出 "+(s.length()-Chats.LIMIT)+" 字");return;}run.to(s);});send.setTextSize(22);send.setContentDescription("发送");a.add(line,send,50,50);a.add(this,line,-1,-2);
+            text.addTextChangedListener(new Watch(()->{a.draft(draft,text.getText().toString());sync();}));sync();
+        }
+        void sync(){
+            String s=text.getText().toString();int n=s.length(),parts=Chats.parts(s);boolean busy=a.sendingSms();String progress=a.smsProgress();
+            count.setText(busy?progress:n>Chats.LIMIT?n+" / "+Chats.LIMIT+" 字":n>60?n+" 字 · 按 "+parts+" 条计费":"");count.setTextColor(n>Chats.LIMIT?RED:SECOND);count.setVisibility(count.length()==0?GONE:VISIBLE);boolean on=!busy&&!s.trim().isEmpty();send.setEnabled(on);send.setAlpha(on?1:.4f);
+        }
+    }
+    private static final class Watch implements TextWatcher {
+        final Runnable run;Watch(Runnable run){this.run=run;}
+        @Override public void beforeTextChanged(CharSequence s,int a,int b,int c){}@Override public void onTextChanged(CharSequence s,int a,int b,int c){}@Override public void afterTextChanged(Editable s){run.run();}
+    }
+
+    static final class Conversation extends LinearLayout {
+        final Composer composer;private final MainActivity a;private final String peer,key;private final Bubbles bubbles=new Bubbles();private final TextView empty;private List<JSONObject> shown=new ArrayList<>();private int loading;
+        Conversation(MainActivity a,String peer){
+            super(a);this.a=a;this.peer=peer;key=Chats.key(peer);setOrientation(VERTICAL);boolean hidden=Numbers.hidden(peer);String number=CallScreen.shortNumber(peer),name=Contacts.label(a,peer);
+            LinearLayout h=head(a,a::onBackPressed);Avatars.Badge face=new Avatars.Badge(a);face.show(Avatars.of(a,peer));a.add(h,face,40,40);a.gap(h,10);LinearLayout words=a.column();TextView title=a.txt(hidden?"未知号码":name.isEmpty()?number:name,18,Color.WHITE,true),sub=a.txt(name.isEmpty()||hidden?"":number,13,0xffe4e2ff,false);for(TextView t:new TextView[]{title,sub}){t.setSingleLine();t.setEllipsize(TextUtils.TruncateAt.END);a.add(words,t,-1,-2);}sub.setVisibility(sub.length()==0?GONE:VISIBLE);h.addView(words,new LayoutParams(0,-2,1));
+            if(!hidden){TextView call=a.action("☎",Color.WHITE,0x30ffffff,()->a.callTo(peer));call.setTextSize(19);call.setContentDescription("拨打");a.add(h,call,44,44);a.gap(h,8);}TextView more=a.action("⋮",Color.WHITE,0x30ffffff,()->a.chatMenu(peer,shown));more.setTextSize(20);more.setContentDescription("更多");a.add(h,more,44,44);a.add(this,h,-1,60);
+            FrameLayout box=new FrameLayout(a);ListView list=new ListView(a);list.setAdapter(bubbles);list.setDivider(null);list.setSelector(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));list.setStackFromBottom(true);list.setTranscriptMode(AbsListView.TRANSCRIPT_MODE_NORMAL);list.setPadding(a.dp(10),a.dp(8),a.dp(10),a.dp(8));list.setClipToPadding(false);list.setOnItemClickListener((p,v,i,id)->a.messageOptions(shown.get(i)));box.addView(list,new FrameLayout.LayoutParams(-1,-1));
+            empty=a.txt("",14,SECOND,false);empty.setGravity(Gravity.CENTER);box.addView(empty,new FrameLayout.LayoutParams(-1,a.dp(120)));addView(box,new LayoutParams(-1,0,1));composer=hidden?null:new Composer(a,key,s->a.sendSms(Collections.singletonList(peer),s));if(composer!=null)a.add(this,composer,-1,-2);
+        }
+        void reload(){final int id=++loading;Records.load(a,"message",r->{if(id==loading)received(r);});}
+        void received(List<JSONObject> r){
+            List<JSONObject> out=new ArrayList<>();for(Chats.Chat c:Chats.group(r,Chats.read(a)))if(c.key.equals(key)){out.addAll(c.messages);if(a.reading())Chats.markRead(a,c);}
+            Collections.reverse(out);shown=out;empty.setText(out.isEmpty()?"还没有短信":"");bubbles.notifyDataSetChanged();
+        }
+        private final class Bubbles extends BaseAdapter {
+            @Override public int getCount(){return shown.size();}
+            @Override public Object getItem(int i){return shown.get(i);}
+            @Override public long getItemId(int i){return i;}
+            @Override public View getView(int i,View old,ViewGroup parent){
+                Bubble b=old==null?new Bubble():(Bubble)old.getTag();JSONObject o=shown.get(i);boolean in=Records.incoming(o),failed=!in&&!Chats.sent(o)&&!Chats.sending(o);
+                // One time for messages that belong together, as in the phone's own app.
+                String t=o.optString("time"),before=i==0?"":shown.get(i-1).optString("time");boolean apart=before.length()<16||t.length()<16||!before.substring(0,15).equals(t.substring(0,15));b.time.setVisibility(apart?VISIBLE:GONE);b.time.setText(Chats.when(o,true));
+                b.text.setText(o.optString("text"));b.text.setBackground(a.bg(in?0xffffffff:MINE,20));b.line.setGravity(in?Gravity.START:Gravity.END);b.state.setGravity(in?Gravity.START:Gravity.END);
+                b.state.setText(in?"":failed?"未送达，点此重发":Chats.sending(o)?"正在发送…":i==shown.size()-1?"已发送":"");b.state.setTextColor(failed?RED:SECOND);b.state.setVisibility(b.state.length()==0?GONE:VISIBLE);b.view.setContentDescription((in?"对方：":"我：")+b.text.getText()+"，"+Chats.when(o,true)+"，"+b.state.getText());return b.view;
+            }
+        }
+        private final class Bubble {
+            final LinearLayout view,line;final TextView time,text,state;
+            Bubble(){
+                view=a.column();time=a.txt("",12,SECOND,false);time.setGravity(Gravity.CENTER);time.setPadding(0,a.dp(12),0,a.dp(6));a.add(view,time,-1,-2);line=a.row();text=a.txt("",16,INK,false);text.setPadding(a.dp(14),a.dp(10),a.dp(14),a.dp(10));text.setLineSpacing(a.dp(3),1);text.setMaxWidth((int)(a.getResources().getDisplayMetrics().widthPixels*.76f));line.addView(text,new LayoutParams(-2,-2));line.setPadding(0,a.dp(3),0,a.dp(3));a.add(view,line,-1,-2);
+                state=a.txt("",12,SECOND,false);state.setPadding(a.dp(6),0,a.dp(6),a.dp(2));a.add(view,state,-1,-2);view.setLayoutParams(new AbsListView.LayoutParams(-1,-2));view.setTag(this);
+            }
+        }
+    }
+
+    static final class NewMessage extends LinearLayout {
+        final Composer composer;private final MainActivity a;private final List<String> to;private final Flow chips;private final EditText typed;private final LinearLayout hints;
+        NewMessage(MainActivity a,List<String> to){
+            super(a);this.a=a;this.to=to;setOrientation(VERTICAL);LinearLayout h=head(a,a::onBackPressed);h.addView(a.txt("新建短信",20,Color.WHITE,true),new LayoutParams(0,-2,1));a.add(this,h,-1,60);
+            LinearLayout card=a.card();card.setPadding(a.dp(12),a.dp(8),a.dp(8),a.dp(8));LinearLayout line=a.row();line.setGravity(Gravity.TOP);chips=new Flow(a);TextView label=a.txt("收信人",15,SECOND,false);label.setGravity(Gravity.CENTER_VERTICAL);label.setPadding(a.dp(4),0,a.dp(4),0);
+            typed=new EditText(a);typed.setSingleLine();typed.setTextSize(16);typed.setTextColor(INK);typed.setHintTextColor(0xff9a9fba);typed.setBackground(null);typed.setPadding(a.dp(6),0,a.dp(6),0);typed.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);typed.setImeOptions(EditorInfo.IME_ACTION_NEXT);typed.setText(a.draft("to"));
+            chips.addView(label,new ViewGroup.LayoutParams(-2,a.dp(40)));chips.addView(typed,new ViewGroup.LayoutParams(a.dp(170),a.dp(40)));line.addView(chips,new LayoutParams(0,-2,1));TextView people=a.action("♙",ACCENT,0xffe9e6ff,()->a.pickPeople(to,this::paint));people.setTextSize(20);people.setMinHeight(a.dp(42));people.setContentDescription("从联系人中选择");a.add(line,people,42,42);a.add(card,line,-1,-2);LayoutParams p=new LayoutParams(-1,-2);p.setMargins(a.dp(10),a.dp(10),a.dp(10),0);addView(card,p);
+            hints=a.column();ScrollView scroll=new ScrollView(a);scroll.addView(hints,new FrameLayout.LayoutParams(-1,-2));LayoutParams sp=new LayoutParams(-1,0,1);sp.setMargins(a.dp(10),a.dp(6),a.dp(10),0);addView(scroll,sp);
+            composer=new Composer(a,"new",s->{if(!take(true))return;if(to.isEmpty()){a.toast("请填写收信人");return;}a.sendSms(new ArrayList<>(to),s);});a.add(this,composer,-1,-2);
+            typed.addTextChangedListener(new Watch(()->{String s=typed.getText().toString();a.draft("to",s);if(s.matches("(?s).*[,，;；、\\n].*")||s.matches(".*[0-9]{7,}\\s"))take(false);suggest();}));typed.setOnEditorActionListener((v,id,e)->{take(true);return true;});typed.setOnFocusChangeListener((v,on)->{if(!on)take(false);});paint();
+        }
+        /** Turns what has been typed into recipients. False when some of it is not a number; that part stays in the field. */
+        private boolean take(boolean tell){
+            String s=typed.getText().toString();if(s.trim().isEmpty())return true;List<String> wrong=new ArrayList<>(),good=new ArrayList<>();for(String n:Chats.numbers(s,wrong)){if(n.matches("[A-Za-z]+"))wrong.add(n);else good.add(n);}
+            List<String> all=new ArrayList<>(to);all.addAll(good);all=Contacts.distinct(all);if(all.size()>Chats.PEOPLE){a.toast("一次最多发给 "+Chats.PEOPLE+" 人");return false;}to.clear();to.addAll(all);typed.setText(TextUtils.join("，",wrong));typed.setSelection(typed.length());paint();
+            if(tell&&!wrong.isEmpty())a.toast("“"+wrong.get(0)+"”不是号码，请从联系人中选择");return wrong.isEmpty();
+        }
+        private void paint(){
+            while(chips.getChildCount()>2)chips.removeViewAt(1);for(int i=0;i<to.size();i++){String n=to.get(i),name=Contacts.nameOrNumber(a,n);TextView t=a.action(name+"  ✕",ACCENT,0xffe9e6ff,()->{to.remove(n);paint();});t.setTextSize(14);t.setSingleLine();t.setEllipsize(TextUtils.TruncateAt.MIDDLE);t.setMinHeight(a.dp(34));t.setPadding(a.dp(12),0,a.dp(12),0);t.setContentDescription("移除 "+name);chips.addView(t,i+1,new ViewGroup.LayoutParams(-2,a.dp(34)));}
+            typed.setHint(to.isEmpty()?"号码或姓名":"继续添加");suggest();
+        }
+        private void suggest(){
+            hints.removeAllViews();String s=typed.getText().toString().trim();if(s.isEmpty())return;int n=0;for(String[] hit:a.people(s)){
+                if(n++>=8)break;String number=hit[1];LinearLayout r=a.personRow(hit[0],number,"＋");r.setOnClickListener(v->{if(to.size()>=Chats.PEOPLE){a.toast("一次最多发给 "+Chats.PEOPLE+" 人");return;}to.add(number);List<String> once=Contacts.distinct(to);to.clear();to.addAll(once);typed.setText("");paint();});a.add(hints,r,-1,-2);}
+        }
+    }
+    /** Children side by side, continued on the next line. */
+    static final class Flow extends ViewGroup {
+        private final int gap;
+        Flow(MainActivity a){super(a);gap=a.dp(6);}
+        @Override protected void onMeasure(int w,int h){int width=MeasureSpec.getSize(w);for(int i=0;i<getChildCount();i++){View v=getChildAt(i);v.measure(v.getLayoutParams().width>0?MeasureSpec.makeMeasureSpec(Math.min(width,v.getLayoutParams().width),MeasureSpec.EXACTLY):MeasureSpec.makeMeasureSpec(width,MeasureSpec.AT_MOST),MeasureSpec.makeMeasureSpec(v.getLayoutParams().height,MeasureSpec.EXACTLY));}setMeasuredDimension(width,place(width,false));}
+        @Override protected void onLayout(boolean changed,int l,int t,int r,int b){place(r-l,true);}
+        private int place(int width,boolean really){int x=0,y=0,row=0;for(int i=0;i<getChildCount();i++){View v=getChildAt(i);int w=v.getMeasuredWidth(),h=v.getMeasuredHeight();if(x>0&&x+w>width){x=0;y+=row+gap;row=0;}if(really){int d=(getResources().getDisplayMetrics().density*40>h)?(int)(getResources().getDisplayMetrics().density*40-h)/2:0;v.layout(x,y+d,x+w,y+d+h);}row=Math.max(row,(int)(getResources().getDisplayMetrics().density*40));x+=w+gap;}return y+row;}
+    }
+}

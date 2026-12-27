@@ -77,6 +77,13 @@ jobs:
         run: |
           pip install cryptography
           PYTHONPATH=app/src/main/python python -m unittest discover -s tests
+      - name: 忽略旧版本留下的未加密声音
+        run: |
+          # 上传覆盖不会删除旧的 .wav，与同名的 .nlrec 并存时无法编译。
+          for new in app/src/main/res/raw/*.nlrec; do
+            old="${new%.nlrec}.wav"
+            if [ -f "$old" ]; then rm "$old"; echo "::warning::仓库里还有旧文件 $old，请删除"; fi
+          done
       - name: 安装 Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:

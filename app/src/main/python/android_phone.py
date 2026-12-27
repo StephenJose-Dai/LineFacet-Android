@@ -57,7 +57,7 @@ class Bridge:
         self.state['incoming_events'] = []
     def submit(self, command, arguments='[]'):
         args = json.loads(arguments)
-        if command not in {'connect','disconnect','dial','answer','hangup','message','dtmf','mute','hold','volume','speaker','record','autorecord','reconnect','check','device','block','report'}: raise ValueError('未知操作')
+        if command not in {'connect','disconnect','dial','answer','hangup','message','messages','dtmf','mute','hold','volume','speaker','record','autorecord','reconnect','check','device','block','report'}: raise ValueError('未知操作')
         self.phone.submit(command,*args)
     # Called directly, not through the phone thread, so lists also work during a call.
     def records(self,kind):return json.dumps(self.history.every(kind),ensure_ascii=False)
@@ -68,7 +68,7 @@ class Bridge:
             try: kind,args=self.events.get_nowait()
             except queue.Empty:break
             if kind=='state': self.state.update(state=args[0],detail=args[1]); self.refresh=True
-            elif kind in ('peer','timer','detail','quality','message_result'): self.state[kind]=args[0]
+            elif kind in ('peer','timer','detail','quality','message_result','needs_udp','outcome'): self.state[kind]=args[0]
             elif kind=='refresh':self.refresh=True
             elif kind=='log':self.log(*args)
             elif kind=='error':

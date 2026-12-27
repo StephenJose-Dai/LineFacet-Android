@@ -27,10 +27,9 @@ final class AboutPage {
         LinearLayout terms=section("条款与隐私");LinearLayout open=a.row();open.setMinimumHeight(a.dp(48));open.addView(a.txt("使用条款与隐私说明",15,INK,false),new LinearLayout.LayoutParams(0,WRAP,1));a.add(open,a.txt("›",22,SECOND,false),WRAP,WRAP);open.setClickable(true);open.setFocusable(true);open.setOnClickListener(v->a.startActivity(new Intent(a,TermsActivity.class).putExtra("read",true)));a.add(terms,open,MATCH,WRAP);
 
         LinearLayout codes=section("扫码关注");LinearLayout line=a.row();line.setGravity(Gravity.TOP);code(line,R.drawable.qr_wechat,"微信公众号");a.gap(line,8);code(line,R.drawable.qr_douyin,"抖音");a.gap(line,8);code(line,R.drawable.qr_xiaohongshu,"小红书");a.add(codes,line,MATCH,WRAP);
-        TextView tip=a.txt("点击二维码可放大",12,SECOND,false);tip.setGravity(Gravity.CENTER);tip.setPadding(0,a.dp(8),0,0);a.add(codes,tip,MATCH,WRAP);
 
         DeviceInfo d=new DeviceInfo(a);LinearLayout device=section("本机信息");
-        fact(device,"品牌",d.brand);fact(device,"型号",d.model);fact(device,"处理器",d.cpu);fact(device,"系统",d.system);fact(device,"系统版本",d.version);
+        fact(device,"品牌",d.brand);fact(device,"型号",d.model);fact(device,"处理器",d.cpu);fact(device,"系统",d.system);fact(device,"系统版本",d.version);fact(device,"设备编号",DeviceReport.id(a));String imei=DeviceReport.imei(a),mac=DeviceReport.mac(a);if(!imei.isEmpty())fact(device,"IMEI",imei);if(!mac.isEmpty())fact(device,"MAC",mac);if(Admin.owner(a)){a.gap(device,8);a.add(device,a.action("解除设备管理",0xffdc465d,0xffffe9ed,()->new AlertDialog.Builder(a).setTitle("解除设备管理？").setMessage("解除后才能卸载 LineFacet。解除后不能再自动读取 MAC 地址。").setNegativeButton("取消",null).setPositiveButton("解除",(x,w)->Admin.release(a)).show()),MATCH,46);}
         meter(device,"运行内存 RAM",d.ramUsed,d.ramTotal,false);meter(device,"存储空间 ROM",d.romUsed,d.romTotal,true);
 
         LinearLayout log=section("运行日志"),levels=a.row();levels.setBackground(a.bg(0xfff0f1fc,22));levels.setPadding(a.dp(4),a.dp(4),a.dp(4),a.dp(4));TextView[] level=new TextView[AppLog.LEVELS.length];Runnable mark=()->{for(int i=0;i<level.length;i++){boolean on=i==AppLog.level();level[i].setBackground(a.bg(on?ACCENT:Color.TRANSPARENT,18));level[i].setTextColor(on?Color.WHITE:SECOND);level[i].setSelected(on);}};
@@ -51,7 +50,7 @@ final class AboutPage {
     }
     private void code(LinearLayout to,int image,String title){
         LinearLayout c=a.column();c.setGravity(Gravity.CENTER_HORIZONTAL);ImageView i=picture(image);c.addView(i,new LinearLayout.LayoutParams(MATCH,WRAP));TextView t=a.txt(title,13,INK,false);t.setGravity(Gravity.CENTER);t.setPadding(0,a.dp(6),0,0);a.add(c,t,MATCH,WRAP);
-        c.setClickable(true);c.setFocusable(true);c.setContentDescription(title+"二维码，点击放大");c.setOnClickListener(v->{ImageView big=picture(image);int p=a.dp(20);FrameLayout f=new FrameLayout(a);f.setPadding(p,p,p,0);f.addView(big,new FrameLayout.LayoutParams(MATCH,WRAP));new AlertDialog.Builder(a).setTitle(title).setView(f).setPositiveButton("关闭",null).show();});
+        c.setContentDescription(title+"二维码");
         to.addView(c,new LinearLayout.LayoutParams(0,WRAP,1));
     }
     private ImageView picture(int image){ImageView i=new ImageView(a);i.setImageResource(image);i.setAdjustViewBounds(true);i.setScaleType(ImageView.ScaleType.FIT_CENTER);i.setBackground(a.bg(Color.WHITE,12));i.setClipToOutline(true);return i;}

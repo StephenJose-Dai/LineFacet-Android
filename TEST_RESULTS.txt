@@ -1,5 +1,23 @@
-26.12.270034
-Python: Ran 49 tests, OK. New: with location off the phone signs off with state=off, refuses a ringing call and gets no calls or messages until it connects again.
+26.12.270044
+Changed only: knob icon padding (phone icon slightly larger). Compiled; the real vector icon rendered and composited into the preview to confirm it shows. Python: Ran 59 tests, OK (unchanged).
+New in 26.12.270043:
+Changed only: lock-screen slider look (removed text labels, more transparent track). Compiled; rendered and checked by eye. Python: Ran 59 tests, OK (unchanged).
+New in 26.12.270042:
+Changed only: look of the lock-screen slider in CallScreen (frosted track, centred phone-icon knob, breathing labels, no arrows). Compiled; rendered and checked by eye (the vector phone icon does not show in the renderer, only on a phone). Python: Ran 59 tests, OK (unchanged).
+New in 26.12.270041:
+Changed only: incoming-call controls in CallScreen (locked = centred slide knob, unlocked = two tap buttons, chosen by KeyguardManager). Compiled; both states rendered and checked by eye. Python: Ran 59 tests, OK (unchanged). Not tested on a phone: the gesture, and the locked/unlocked switch.
+New in 26.12.270040:
+Changed only: incoming-call controls in CallScreen (horizontal slide-to-answer / slide-to-decline). Compiled; rendered in four sizes and checked by eye. Python: Ran 59 tests, OK (unchanged). Not tested on a phone: the drag gesture itself.
+New in 26.12.270039:
+Changed: phone-number reading (DeviceReport.line1), its validator, one permission. Java: phone validator checked (valid and 7 bad values). Python: Ran 59 tests, OK. Not tested on a phone: whether the carrier number can actually be read.
+New in 26.12.270038:
+Changed only: terms text, QR codes on the About page. Python: Ran 59 tests, OK.
+New in 26.12.270037:
+Python: Ran 59 tests, OK. New: which announcement a caller gets. Simulated touches: a tap or a half slide does nothing, a full slide acts, touches beside a button are ignored. Announcements checked by speech recognition. Not tested on a phone: notifications on the lock screen, sound in the earpiece, permission questions.
+New in 26.12.270036: 488 over TCP recognised and the same call accepted over UDP, voice address behind a router checked with the server code, position in every INVITE.
+New in 26.12.270035: one text to several people, with a call arriving in between, unreachable people and no connection.
+Conversations: grouping, unread, dates, SMS parts and recipient input checked on a desktop JVM.
+New in 26.12.270034: New: with location off the phone signs off with state=off, refuses a ringing call and gets no calls or messages until it connects again.
 New in 26.12.270033: New in this version: addresses and position in every REGISTER, header injection refused, position updates by INFO during an emergency call, refused only once.
 New in 26.12.270032: New: records unreadable on disk, old plain records converted without leftovers, exchanged records refused, nothing plain written while the key store fails, recordings recovered after the process was killed, position header only for the given call, logs without credentials or keys pressed.
 Encryption: files written by the app's Java and Python code were read by the server's own app/recorder.py and app/archive_metadata.py, and the other way round. NlCrypt: 40 checks (changed, cut, exchanged files and wrong keys refused).
@@ -26,4 +44,4 @@ Screens: sign-in, dial, lists, settings, blocking, contact editor, incoming call
 Resources and manifest: packaged by aapt for API 34.
 Bing photo list and an unwatermarked 1080x1920 crop: checked in a browser on 2026-12-26.
 NOT RUN for this version: a real APK build, public mirrors, the .bat and PowerShell scripts, and anything on a device,
-  including the Android Keystore, conversion of existing data, playing encrypted sounds and recordings, key tones, M4A and AMR conversion (Android system encoders), location permission, going offline when location is switched off, position reports in the background and after a restart, satellites, address lookup, calls to emergency numbers, leaving the app and coming back, log export, contact details, and everything listed for 26.12.270031.
+  including the Android Keystore, conversion of existing data, playing encrypted sounds and recordings, key tones, M4A and AMR conversion (Android system encoders), message pages with the keyboard open, IMEI and MAC reading, tools/device_ids.bat, a call through a real router, the immediate call screen, the device number after reinstalling, location permission, going offline when location is switched off, position reports in the background and after a restart, satellites, address lookup, calls to emergency numbers, leaving the app and coming back, log export, contact details, and everything listed for 26.12.270031.

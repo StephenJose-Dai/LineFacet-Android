@@ -41,7 +41,7 @@ def main(folder):
     if not files:
         sys.exit(f'{folder} 里没有 WAV 文件')
     for f in files:
-        if not re.fullmatch(r'(ring|sms|wait|key)_[a-z0-9_]+', f.stem):
+        if not re.fullmatch(r'(ring|sms|wait|key|say)_[a-z0-9_]+', f.stem):
             sys.exit(f'{f.name}：文件名不对，应与要替换的声音相同，例如 ring_piano.wav')
         with wave.open(str(f), 'rb') as w:
             if w.getnchannels() != 1 or w.getsampwidth() != 2 or not 8000 <= w.getframerate() <= 48000 or not w.getnframes():

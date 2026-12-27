@@ -249,7 +249,7 @@ class SipClient:
             if len(self.payloads)!=1:raise ValueError("高清编码暂需单独选择")
             from .hd_codecs import check_available
             check_available(self.payloads[0])
-        self.registration_wanted=False;self.retry_at=0;self.retry_delay=2;self.last_heard=0;self.device='';self.place='';self.network='';self.location='';self.trace=None
+        self.registration_wanted=False;self.retry_at=0;self.retry_delay=2;self.last_heard=0;self.device='';self.seen_host='';self.place='';self.network='';self.location='';self.trace=None
         self.cancel_requested = threading.Event()
         self.dialing = False
         self.server, self.port = server, int(port)
@@ -261,7 +261,7 @@ class SipClient:
 
     def media_address(self,local_host,local_port):
         if (self.ice_enabled or self.turn_host or self.stun_host) and not self.discovered_media:raise ValueError("请先预留实际媒体端口并完成 NAT 地址发现")
-        return self.discovered_media or (self.media_advertise_host or local_host,self.media_advertise_port or int(local_port))
+        return self.discovered_media or (self.media_advertise_host or self.seen_host or local_host,self.media_advertise_port or int(local_port))
 
     def reserve_media(self,port):
         import ipaddress
@@ -474,7 +474,17 @@ class SipClient:
             if archive:archive.finish(aid,'transaction_error',False)
             raise
 
+    def _seen_as(self,headers):
+        """Address the server sees this phone under. Behind a router it differs from the phone's own, and the server
+        refuses calls (488) whose voice address is not the one the call comes from."""
+        import ipaddress
+        self.seen_host='';m=re.search(r';received=\[?([0-9A-Fa-f:.]+)',headers.get('via',''))
+        try:
+            seen,own=ipaddress.ip_address(m[1]),ipaddress.ip_address(self.local_host)
+            if seen!=own and seen.version==own.version and not (seen.is_loopback or seen.is_unspecified or seen.is_multicast):self.seen_host=str(seen)
+        except (TypeError,ValueError):pass
     def _registered_result(self,status,headers):
+        self._seen_as(headers)
         expires=self.expires
         try:expires=max(0,min(expires,int(headers.get('expires',expires))))
         except (ValueError,TypeError):pass
@@ -541,6 +551,8 @@ class SipClient:
                 f'CSeq: {cseq} INVITE',f'Contact: <sip:{self.username}@{hostport(local_ip,self.local_port)};transport={self.transport.lower()}>',
                 'Content-Type: application/sdp',f'Content-Length: {len(sdp.encode())}']
             if re.fullmatch(r'geo:[-0-9.,]{3,40}(;u=[0-9]{1,6})?',self.place):headers.append(f'Geolocation: <{self.place}>') # RFC 6442
+            brief=self.location.split(';addr=')[0] # without the address the call still fits into one packet
+            if re.fullmatch(r'[A-Za-z0-9=;%:._~-]{1,200}',brief):headers.append(f'X-LineFacet-Location: {brief}')
             if auth_header: headers.append(auth_header)
             packet=('\r\n'.join(headers)+'\r\n\r\n'+sdp).encode()
             start,rh,body,status,peer=self._transaction(packet,deadline,invite=True,**({"provisional_callback":provisional_callback} if provisional_callback is not None else {}))

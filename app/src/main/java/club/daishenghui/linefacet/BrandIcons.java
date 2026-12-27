@@ -9,11 +9,10 @@ final class BrandIcons {
     /** Goes up when a logo has arrived, so that lists on the screen can be drawn again. */
     static volatile int version;
     private BrandIcons(){}
-    static boolean enabled(Context c){return c.getSharedPreferences("linefacet",Context.MODE_PRIVATE).getBoolean("brand_icons",true);}
     private static File file(Context c,long app){File d=new File(c.getFilesDir(),"brands");d.mkdirs();return new File(d,app+".png");}
     /** Null until the logo has been downloaded; starts the download when needed. */
     static Bitmap get(Context context,Brands.Brand b){
-        if(b.app==0||!enabled(context)||!TermsActivity.accepted(context))return null;Bitmap have=loaded.get(b.app);if(have!=null)return have;
+        if(b.app==0||!TermsActivity.accepted(context))return null;Bitmap have=loaded.get(b.app);if(have!=null)return have;
         Context c=context.getApplicationContext();File f=file(c,b.app);if(f.isFile())have=BitmapFactory.decodeFile(f.getPath());if(have!=null)loaded.put(b.app,have);
         if(have==null||System.currentTimeMillis()-f.lastModified()>MAX_AGE)fetch(c,b.app);return have;
     }

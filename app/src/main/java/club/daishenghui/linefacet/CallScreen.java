@@ -12,15 +12,38 @@ final class CallScreen extends LinearLayout {
     private final class Round {
         final LinearLayout view;final ImageView icon;final TextView label;final int idle;
         Round(String text,int image,int fill,int size,Runnable run){
-            idle=fill;view=new LinearLayout(getContext());view.setOrientation(VERTICAL);view.setGravity(Gravity.CENTER);icon=new ImageView(getContext());icon.setImageResource(image);icon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);int p=dp(size*.26f);icon.setPadding(p,p,p,p);icon.setBackground(circle(fill));
-            label=text(text,13,Color.WHITE,false);label.setPadding(0,dp(5),0,0);label.setSingleLine();view.addView(icon,new LayoutParams(dp(size),dp(size)));view.addView(label,new LayoutParams(-2,-2));view.setClickable(true);view.setFocusable(true);view.setContentDescription(text);view.setOnClickListener(v->run.run());
+            idle=fill;view=new LinearLayout(getContext());view.setOrientation(VERTICAL);view.setGravity(Gravity.CENTER);icon=new Disc(getContext());icon.setImageResource(image);icon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);int p=dp(size*.26f);icon.setPadding(p,p,p,p);icon.setBackground(circle(fill));
+            label=text(text,13,Color.WHITE,false);label.setPadding(0,dp(5),0,0);label.setSingleLine();view.addView(icon,new LayoutParams(dp(size),dp(size)));view.addView(label,new LayoutParams(-2,-2));label.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);icon.setClickable(true);icon.setFocusable(true);icon.setContentDescription(text);icon.setOnClickListener(v->run.run());MainActivity.pressed(icon);
         }
-        void set(boolean on,String text,String description){icon.setBackground(circle(on?ACTIVE:idle));icon.setColorFilter(on?DARK:Color.WHITE);label.setText(text);view.setContentDescription(description);view.setSelected(on);}
-        void enable(boolean on){view.setEnabled(on);view.setAlpha(on?1:.35f);}
+        void set(boolean on,String text,String description){icon.setBackground(circle(on?ACTIVE:idle));icon.setColorFilter(on?DARK:Color.WHITE);label.setText(text);icon.setContentDescription(description);icon.setSelected(on);}
+        void enable(boolean on){icon.setEnabled(on);view.setAlpha(on?1:.35f);}
+    }
+    /** Only touches inside the circle count; those next to it do nothing. */
+    private static class Disc extends ImageView {
+        Disc(Context c){super(c);}
+        static boolean inside(float x,float y,float w,float h){float dx=x-w/2,dy=y-h/2,r=Math.min(w,h)/2;return dx*dx+dy*dy<=r*r;}
+        @Override public boolean dispatchTouchEvent(MotionEvent e){return (e.getActionMasked()!=MotionEvent.ACTION_DOWN||inside(e.getX(),e.getY(),getWidth(),getHeight()))&&super.dispatchTouchEvent(e);}
+    }
+    /** Lock-screen style like iPhone: a frosted track with one round knob (phone icon); slide right to answer, left to decline. */
+    private final class LockSlide extends FrameLayout {
+        final Disc knob;private final Runnable answer,decline;private float from,travel;private int armed;private long done;
+        LockSlide(Context c,int size,Runnable answer,Runnable decline){
+            super(c);this.answer=answer;this.decline=decline;setClipChildren(false);setContentDescription("来电，向右滑接听，向左滑拒接");
+            GradientDrawable track=new GradientDrawable();track.setColor(0x1affffff);track.setCornerRadius(dp(50));track.setStroke(dp(1),0x33ffffff);setBackground(track);
+            knob=new Disc(c){@Override public boolean onTouchEvent(MotionEvent e){return drag(e);}};knob.setImageResource(R.drawable.ic_call_answer);knob.setScaleType(ImageView.ScaleType.CENTER_INSIDE);int pad=dp(size*.24f);knob.setPadding(pad,pad,pad,pad);knob.setBackground(circle(0xffffffff));knob.setColorFilter(GREEN);knob.setElevation(dp(4));knob.setContentDescription("来电");knob.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            FrameLayout.LayoutParams k=new FrameLayout.LayoutParams(dp(size),dp(size));k.gravity=Gravity.CENTER;addView(knob,k);
+        }
+        private boolean drag(MotionEvent e){
+            int a=e.getActionMasked();
+            if(a==MotionEvent.ACTION_DOWN){from=e.getRawX();armed=0;travel=Math.max(1,(getWidth()-knob.getWidth())/2f-dp(6));knob.animate().cancel();}
+            else if(a==MotionEvent.ACTION_MOVE){float m=Math.max(-travel,Math.min(travel,e.getRawX()-from));knob.setTranslationX(m);int now=m>=travel*.9f?1:m<=-travel*.9f?-1:0;if(now!=armed){armed=now;knob.setBackground(circle(now>0?GREEN:now<0?RED:0xffffffff));knob.setColorFilter(now==0?GREEN:Color.WHITE);if(now!=0)knob.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);}}
+            else if(a==MotionEvent.ACTION_UP||a==MotionEvent.ACTION_CANCEL){int go=a==MotionEvent.ACTION_UP?armed:0;armed=0;knob.setBackground(circle(0xffffffff));knob.setColorFilter(GREEN);knob.animate().translationX(0).setDuration(180).start();if(go!=0&&now()-done>=3000){done=now();(go>0?answer:decline).run();}}
+            return true;
+        }
     }
     private final Host host;private final Avatars.Badge avatar;private final TextView name,number,status,note;private final TextView digits;
-    private final LinearLayout grid,keys;private final FrameLayout panel;private final Round mute,pad,speaker,record,hold,hide,hangup,answer;
-    private boolean muted,recording,held;
+    private final LinearLayout grid,keys;private final FrameLayout panel;private final Round mute,pad,speaker,record,hold,hide,hangup;private final LinearLayout ends,tapRing;private final LockSlide lockRing;
+    private boolean muted,recording,held;private int barHeight;
     /** After a tap, the engine needs a moment to report the new state; do not flip the button back meanwhile. */
     private long muteTap,recordTap;
     private static long now(){return android.os.SystemClock.elapsedRealtime();}
@@ -40,7 +63,7 @@ final class CallScreen extends LinearLayout {
         speaker=new Round("免提",R.drawable.ic_call_speaker,IDLE,size,()->paintSpeaker(host.toggleSpeaker()));
         record=new Round("录音",R.drawable.ic_call_record,IDLE,size,()->{recording=!recording;recordTap=now();host.command("record",recording);Toast.makeText(getContext(),recording?"开始录音，请告知对方":"录音已停止",Toast.LENGTH_SHORT).show();paint();});
         hold=new Round("保持",R.drawable.ic_call_hold,IDLE,size,()->host.command("hold"));
-        hide=new Round("收起",R.drawable.ic_call_minimize,IDLE,size,host::minimize);hide.view.setContentDescription("收起通话界面，通话继续");
+        hide=new Round("收起",R.drawable.ic_call_minimize,IDLE,size,host::minimize);hide.icon.setContentDescription("收起通话界面，通话继续");
         grid=table(new Round[][]{{mute,pad,speaker},{record,hold,hide}});
         keys=new LinearLayout(c);keys.setOrientation(VERTICAL);
         LinearLayout top=new LinearLayout(c);top.setGravity(Gravity.CENTER_VERTICAL);digits=text("",22,Color.WHITE,true);digits.setSingleLine();digits.setEllipsize(android.text.TextUtils.TruncateAt.START);digits.setGravity(Gravity.CENTER);digits.setPadding(dp(8),0,dp(8),0);top.addView(digits,new LayoutParams(0,-1,1));
@@ -49,13 +72,18 @@ final class CallScreen extends LinearLayout {
         for(int r=0;r<4;r++){LinearLayout line=new LinearLayout(c);for(int i=0;i<3;i++){String k=all[r*3+i];TextView b=text(k,24,Color.WHITE,true);b.setGravity(Gravity.CENTER);b.setBackground(pill(IDLE));b.setClickable(true);b.setFocusable(true);b.setSoundEffectsEnabled(false);b.setOnClickListener(v->{sent.append(k);digits.setText(sent);host.key(k);});LayoutParams p=new LayoutParams(0,-1,1);p.setMargins(dp(4),dp(4),dp(4),dp(4));line.addView(b,p);}keys.addView(line,new LayoutParams(-1,0,1));}
         panel=new FrameLayout(c);panel.addView(grid,new FrameLayout.LayoutParams(-1,-1));panel.addView(keys,new FrameLayout.LayoutParams(-1,-1));
         int main=compact||heightDp<600?56:70;
-        hangup=new Round("挂断",R.drawable.ic_call_hangup,RED,main,()->host.command("hangup"));answer=new Round("接听",R.drawable.ic_call_answer,GREEN,main,()->host.command("answer"));
-        LinearLayout ends=new LinearLayout(c);ends.addView(hangup.view,new LayoutParams(0,-2,1));ends.addView(answer.view,new LayoutParams(0,-2,1));
-        LinearLayout work=new LinearLayout(c);work.setOrientation(VERTICAL);work.setGravity(Gravity.BOTTOM);
+        hangup=new Round("挂断",R.drawable.ic_call_hangup,RED,main,()->host.command("hangup"));
+        boolean low=compact||heightDp<600;barHeight=low?60:72;
+        // Locked: a single slider (answer right, decline left), like iPhone. Unlocked: two tap buttons, like iPhone.
+        lockRing=new LockSlide(c,barHeight-12,()->host.command("answer"),()->host.command("hangup"));
+        Round decline=new Round("拒绝",R.drawable.ic_call_hangup,RED,main,()->host.command("hangup")),pick=new Round("接听",R.drawable.ic_call_answer,GREEN,main,()->host.command("answer"));
+        tapRing=new LinearLayout(c);tapRing.addView(decline.view,new LayoutParams(0,-2,1));tapRing.addView(pick.view,new LayoutParams(0,-2,1));
+        ends=new LinearLayout(c);ends.addView(hangup.view,new LayoutParams(0,-2,1));
+        LinearLayout work=new LinearLayout(c);work.setOrientation(VERTICAL);work.setGravity(Gravity.BOTTOM);work.setClipChildren(false);
         int width=Math.min(getResources().getDisplayMetrics().widthPixels-dp(32),dp(400));
-        if(compact){work.addView(panel,new LayoutParams(-1,0,1));work.addView(ends,new LayoutParams(-1,-2));addView(info,new LayoutParams(0,-1,1));addView(work,new LayoutParams(0,-1,1.25f));}
+        if(compact){work.addView(panel,new LayoutParams(-1,0,1));work.addView(ends,new LayoutParams(-1,-2));work.addView(lockRing,new LayoutParams(-1,dp(barHeight)));work.addView(tapRing,new LayoutParams(-1,-2));addView(info,new LayoutParams(0,-1,1));addView(work,new LayoutParams(0,-1,1.25f));}
         else{
-            work.addView(panel,new LayoutParams(-1,dp(Math.max(190,Math.min(290,heightDp*.42f)))));View space=new View(c);work.addView(space,new LayoutParams(1,dp(heightDp<600?8:22)));work.addView(ends,new LayoutParams(-1,-2));
+            work.addView(panel,new LayoutParams(-1,dp(Math.max(190,Math.min(290,heightDp*.42f)))));View space=new View(c);work.addView(space,new LayoutParams(1,dp(heightDp<600?8:22)));work.addView(ends,new LayoutParams(-1,-2));work.addView(lockRing,new LayoutParams(-1,dp(barHeight)));work.addView(tapRing,new LayoutParams(-1,-2));
             addView(info,new LayoutParams(width,0,1));addView(work,new LayoutParams(width,-2));
         }
         digits.setText(sent);
@@ -67,15 +95,16 @@ final class CallScreen extends LinearLayout {
     boolean back(){if(!keypad||keys.getVisibility()!=VISIBLE)return false;showKeys(false);return true;}
     void update(JSONObject s,String contact,Avatars.Face face,boolean speakerOn){
         avatar.show(face);
-        String state=s.optString("state"),peer=s.optString("peer"),detail=s.optString("detail");boolean ringing=state.equals("ringing"),active=state.equals("active");
+        String state=s.optString("state"),peer=s.optString("peer"),detail=s.optString("detail"),ended=s.optString("ended");boolean ringing=state.equals("ringing"),active=state.equals("active");
         if(now()-muteTap>1200)muted=s.optBoolean("muted");if(now()-recordTap>1200)recording=s.optBoolean("recording");held=s.optBoolean("held");
         String user=shortNumber(peer);boolean hidden=Numbers.hidden(peer);set(name,contact.isEmpty()?hidden?"未知号码":user:contact);set(number,contact.isEmpty()?hidden?"对方隐藏了号码":Countries.of(user):user);number.setVisibility(number.length()==0?GONE:VISIBLE);
         int t=s.optInt("timer");String time=t>=3600?String.format(Locale.ROOT,"%d:%02d:%02d",t/3600,t/60%60,t%60):String.format(Locale.ROOT,"%02d:%02d",t/60,t%60);
-        set(status,ringing?"来电":active?(held?"通话保持 · ":"")+time+(recording?" · ● 录音中":""):"呼叫中");
+        set(status,ringing?"来电":active?(held?"通话保持 · ":"")+time+(recording?" · ● 录音中":""):ended.isEmpty()?"呼叫中":ended);
         set(note,!place.isEmpty()?place:active&&!detail.startsWith("已接通")?detail:"");
-        panel.setVisibility(ringing?INVISIBLE:VISIBLE);answer.view.setVisibility(ringing?VISIBLE:GONE);set(hangup.label,ringing?"拒接":"挂断");hangup.view.setContentDescription(ringing?"拒接":"挂断");
+        boolean locked=ringing&&isLocked();panel.setVisibility(ringing?INVISIBLE:VISIBLE);lockRing.setVisibility(locked?VISIBLE:GONE);tapRing.setVisibility(ringing&&!locked?VISIBLE:GONE);ends.setVisibility(ringing?GONE:VISIBLE);mute.enable(ended.isEmpty());record.enable(ended.isEmpty());
         pad.enable(active);hold.enable(active);if(!active)keypad=false;grid.setVisibility(keypad?INVISIBLE:VISIBLE);keys.setVisibility(keypad?VISIBLE:GONE);paint();paintSpeaker(speakerOn);
     }
+    private boolean isLocked(){android.app.KeyguardManager k=(android.app.KeyguardManager)getContext().getSystemService(Context.KEYGUARD_SERVICE);return k!=null&&k.isKeyguardLocked();}
     private void paint(){
         mute.icon.setImageResource(muted?R.drawable.ic_call_mic_off:R.drawable.ic_call_mic);mute.set(muted,muted?"已静音":"静音",muted?"已静音，点击取消":"静音");
         record.set(recording,recording?"录音中":"录音",recording?"正在录音，点击停止":"开始录音");if(recording)record.icon.setColorFilter(RED);
