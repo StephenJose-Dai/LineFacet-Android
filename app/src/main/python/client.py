@@ -95,10 +95,21 @@ class History:
     # Interface required by the original SIP MESSAGE engine.
     def begin(self,method,call_id,account,source,destination,**kw):
         text=kw.get('body',b'').decode('utf-8',errors='replace');direction=kw.get('direction','')
+        ctype=(kw.get('content_type') or '')
+        # File messages (application/vnd.linefacet.file+json): keep the parsed file info so the UI can
+        # render a file bubble, and show friendly text instead of raw JSON.
+        file_meta=None
+        if 'vnd.linefacet.file+json' in ctype.lower():
+            try:
+                import json as _json;d=_json.loads(text)
+                file_meta={k:d[k] for k in ('id','name','kind','mime','size','duration','preview','state','width','height') if k in d}
+                text='[文件] '+str(file_meta.get('name') or file_meta.get('kind') or '文件')
+            except Exception:file_meta=None
         why=self.refuse_text(source,text) if direction=='呼入' else ''
         if why:return self.put_blocked('blocked_message',why,source=source,target=destination,direction=direction,account=account,text=text)
         extra={'voicemails':kw['voicemails']} if kw.get('voicemails') else {}
-        return self.put('message',call_id=call_id,account=account,source=source,target=destination,direction=direction,text=text,state='等待应答',**extra)
+        if file_meta is not None:extra['file']=file_meta
+        return self.put('message',call_id=call_id,account=account,source=source,target=destination,direction=direction,text=text,content_type=ctype,state='等待应答',**extra)
     def put_blocked(self,kind,why,**data):
         """Kept apart from normal records, so nothing rings or notifies. Only the newest are kept."""
         ident=self.put(kind,reason=why,state='已拦截',**data)
@@ -220,7 +231,7 @@ REGISTER_EVERY=45   # also notices a server that restarted quickly and forgot th
 
 class Phone(threading.Thread):
     def __init__(self,history,events,backend=None):
-        super().__init__(daemon=True);self.history=history;self.events=events;self.backend=backend;self.commands=queue.Queue();self.client=None;self.media=None;self.state='offline';self.call=None;self.recording=None;self.started_at=None;self.config={};self.stop_requested=threading.Event();self.cancel_requested=threading.Event();self.action_lock=threading.Lock();self.last_quality=0;self.last_media_error=None;self.want_mute=False;self.want_record=None;self.network_changed=False;self.last_keepalive=0;self.probing=True;self.unanswered=False;self.location_refused=None;self.early=None;self.ringing_at=None;self.rules={};history.refuse_text=lambda sender,body:blocking.text(self.rules,sender,body);history.warn=lambda s:self.log(s,'error');self.video=None;self.videolink=None;self.incoming_video=False;self.reset_probe()
+        super().__init__(daemon=True);self.history=history;self.events=events;self.backend=backend;self.commands=queue.Queue();self.client=None;self.media=None;self.state='offline';self.call=None;self.recording=None;self.started_at=None;self.config={};self.stop_requested=threading.Event();self.cancel_requested=threading.Event();self.action_lock=threading.Lock();self.last_quality=0;self.last_media_error=None;self.want_mute=False;self.want_record=None;self.network_changed=False;self.last_keepalive=0;self.probing=True;self.unanswered=False;self.location_refused=None;self.early=None;self.ringing_at=None;self.rules={};history.refuse_text=lambda sender,body:blocking.text(self.rules,sender,body);history.warn=lambda s:self.log(s,'error');self.video=None;self.videolink=None;self.incoming_video=False;self.camera_ok=False;self.video_live=False;self.reset_probe()
     def emit(self,kind,*args): self.events.put((kind,args))
     def log(self,s,level='info'):self.emit('log',level,str(s))
     def trace(self,arrow,data):
@@ -269,6 +280,7 @@ class Phone(threading.Thread):
         try:
             self.client=SipClient(cfg['host'],cfg['port'],cfg['user'],cfg['password'],domain=cfg['domain'],transport=cfg['transport'],tls_ca=cfg.get('ca') or None,payloads=(0,8),timeout=5,media_advertise_host=cfg.get('media_host',''),media_advertise_port=cfg.get('media_port',0),secure_media=cfg.get('secure',False))
             self.client.communication_archive=self.history;self.client.trace=self.trace;self.client.device=cfg.get('device','');self.client.network=cfg.get('network','');self.client.location=cfg.get('location','')
+            self.client.video_port_cb=self._add_video_port   # lets the engine accept a mid-call add-video re-INVITE
             result=self.client.register(120);self.probing=True;self.unanswered=False;self.reset_probe();self.status('ready',f"已注册 · {cfg['user']} · {cfg['transport']} · SIP {result['status']}");self.log('REGISTER 成功')
         except OSError as e:
             # Network not ready or server unreachable (e.g. right after boot): keep trying. A refused account is not retried.
@@ -392,6 +404,11 @@ class Phone(threading.Thread):
         if not self.video_ready():return None
         try:self.video=VideoSession();return self.video.port
         except Exception as e:self.log(f'视频端口分配失败：{e}','warn');self.video=None;return None
+    def _add_video_port(self):
+        """Provide a video port so the engine can accept a mid-call add-video re-INVITE — only when the camera is
+        available (permission granted) and we have no video yet."""
+        if not self.camera_ok or self.video is not None or not self.video_ready():return None
+        self.video_front=True;return self._open_video_port()
     def _begin_video(self,d):
         """After the dialog is confirmed, stream H.264 to the peer's video address. The camera encoder and
         decoder run in the UI (fed through VideoLink); here we only move RTP, SRTP and RTCP keyframe asks."""
@@ -402,10 +419,11 @@ class Phone(threading.Thread):
             secure=(lk,v['remote_key']) if v.get('secure') and lk and v.get('remote_key') else None
             self.video.start(v,source=self._vsrc,sink=self.videolink.decode,keyframe_request=self.videolink.forceKeyframe,secure=secure)
             self.video.request_keyframe()   # spec §5: ask the peer for a keyframe right after connecting
-            self.log('视频通话已建立')
+            self.video_live=True;self.log('视频通话已建立')
         except Exception as e:
             self.log(f'视频启动失败，转为语音：{e}','warn');self._drop_video()
     def _drop_video(self):
+        self.video_live=False
         vs,self.video=self.video,None
         if vs:
             try:vs.close()
@@ -517,6 +535,22 @@ class Phone(threading.Thread):
             if request_id:self.emit('message_result',{'request':request_id,'ok':False,'detail':'发送失败，状态待核对：'+str(exc)})
             raise
         finally:self.emit('refresh')
+    def file(self,target,file_id,meta=None,request_id=None):
+        """Send a file message referencing an already-uploaded file id (Java handled the HTTP upload).
+        `meta` is optional display info (name/kind/size) for the local sent bubble only."""
+        try:
+            self.require_ready();code=self.client.send_file(target,file_id,meta)
+            ok=200<=code<300
+            detail=f'SIP {code} '+('已受理' if ok else '未受理')
+            self.log('FILE '+detail)
+            if request_id:self.emit('message_result',{'request':request_id,'ok':ok,'detail':detail})
+        except Exception as exc:
+            if isinstance(exc,OSError) and self.client:self.client.refresh_due_at=0
+            if request_id:self.emit('message_result',{'request':request_id,'ok':False,'detail':'发送失败，状态待核对：'+str(exc)})
+            raise
+        finally:self.emit('refresh')
+    def file_service(self):
+        return self.client.file_service if self.client else ''
     def log_quality(self,q):
         if int(time.monotonic())%10==0:self.log('通话质量 '+json.dumps(q,ensure_ascii=False,default=str),'debug')
     def dtmf(self,digit):
@@ -528,6 +562,30 @@ class Phone(threading.Thread):
         if self.media:self.media.set_speaker_mute(v)
     def volume(self,v):
         if self.media:self.media.set_volume(v)
+    def add_video(self,request_id=None):
+        """Upgrade the current voice call to video (re-INVITE). A failure keeps the call on audio."""
+        if self.state!='active' or not self.client or not getattr(self.client,'dialog',None):
+            self.log('当前无法开启视频：没有已接通的通话','warn');return
+        if self.video:return
+        if not self.video_ready():self.emit('detail','当前通话不支持视频（需分机互打）');return
+        vp=self._open_video_port()
+        if not vp:self.emit('detail','视频端口分配失败');return
+        try:
+            d=self.client.dialog;self.video_front=True
+            if self.client.add_video(vp) and d.get('video'):self._begin_video(d);self.emit('detail','视频已开启')
+            else:self._drop_video();self.emit('detail','对方未接受视频')
+        except Exception as e:
+            self._drop_video();self.log(f'开启视频失败：{e}','warn');self.emit('detail','开启视频失败')
+    def camera(self,on,request_id=None):
+        """Told by the app whether the camera permission is granted, so the engine may accept an incoming add-video."""
+        self.camera_ok=bool(on)
+    def drop_video(self,request_id=None):
+        """Downgrade the current video call back to audio (re-INVITE). Local video is always torn down."""
+        if self.state!='active' or not self.client or not getattr(self.client,'dialog',None):return
+        if not self.video:return
+        try:self.client.drop_video()
+        except Exception as e:self.log(f'切回语音失败：{e}','warn')
+        finally:self._drop_video();self.emit('detail','已切回语音')
     def hold(self):
         if not self.media:raise RuntimeError('当前无通话')
         try:
@@ -553,6 +611,9 @@ class Phone(threading.Thread):
             if c.poll_remote_bye():self.finish('远端结束或 ACK 超时');return
             d=getattr(c,'dialog',None)
             if d:self.media.set_media_direction(d.get('media_direction','sendrecv'))
+            # The peer added video mid-call and the engine accepted it (reserving our port): start streaming.
+            if d and d.get('video') and self.video is not None and not self.video_live:
+                self._begin_video(d);self.emit('detail','对方开启了视频');self.emit('refresh')
             if self.media.last_error and self.media.last_error!=self.last_media_error:self.last_media_error=self.media.last_error;self.log('媒体：'+self.last_media_error,'warn')
             if time.monotonic()-self.last_quality>=1:
                 self.last_quality=time.monotonic();q=self.media.quality_snapshot();self.emit('quality',q);self.log_quality(q);self.emit('timer',int(time.monotonic()-self.started_at))

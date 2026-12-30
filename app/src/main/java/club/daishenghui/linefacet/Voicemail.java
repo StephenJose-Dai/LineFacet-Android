@@ -20,13 +20,32 @@ final class Voicemail {
     static void host(Context c,String h){prefs(c).edit().putString("vm_host",h.trim()).apply();}
     static String port(Context c){String p=prefs(c).getString("vm_port","8766").trim();return p.isEmpty()?"8766":p;}
     static void port(Context c,String p){prefs(c).edit().putString("vm_port",p.trim()).apply();}
+    /** Realtime (WebSocket/SSE) port, which the server often puts on a different port than the REST API.
+     *  Empty means "work it out": HTTP 端口 + 1 for WebSocket, + 2 for SSE (matching the usual server layout). */
+    static String rtPortRaw(Context c){return prefs(c).getString("vm_rt_port","").trim();}
+    static void rtPort(Context c,String p){prefs(c).edit().putString("vm_rt_port",p.trim()).apply();}
+    static int realtimePort(Context c){int[] a=realtimeCandidates(c,realtime(c));return a.length>0?a[0]:8766;}
+    /** Ports to try for the realtime channel, in order. When the user set an explicit port, just that one;
+     *  otherwise the client probes a few likely ports automatically (servers often put WebSocket/SSE on a
+     *  different port than the REST API) so nothing is hardwired: WS tries HTTP+1, +2, same; SSE +2, +1, same. */
+    static int[] realtimeCandidates(Context c,String channel){
+        String raw=rtPortRaw(c);
+        if(!raw.isEmpty()){try{int p=Integer.parseInt(raw);if(p>=1&&p<=65535)return new int[]{p};}catch(NumberFormatException ignore){}}
+        int base;try{base=Integer.parseInt(port(c));}catch(NumberFormatException e){base=8766;}
+        boolean sse="sse".equals(channel);
+        java.util.LinkedHashSet<Integer> set=new java.util.LinkedHashSet<>();
+        for(int off:new int[]{sse?2:1,sse?1:2,0}){int p=base+off;if(p>=1&&p<=65535)set.add(p);}
+        int[] out=new int[set.size()];int i=0;for(int p:set)out[i++]=p;return out;
+    }
     /** Realtime channel: "ws" (WebSocket) or "sse". */
     static String realtime(Context c){return "sse".equals(prefs(c).getString("vm_realtime","ws"))?"sse":"ws";}
     static void realtime(Context c,String r){prefs(c).edit().putString("vm_realtime","sse".equals(r)?"sse":"ws").apply();}
     /** REST base, e.g. http://192.168.1.10:8766 — empty when there is no host yet. */
     static String base(Context c){String h=host(c);return h.isEmpty()?"":scheme(c)+"://"+h+":"+port(c);}
-    /** WebSocket base, ws:// for http and wss:// for https. */
-    static String wsBase(Context c){String h=host(c);return h.isEmpty()?"":(scheme(c).equals("https")?"wss":"ws")+"://"+h+":"+port(c);}
+    /** Realtime REST base (for SSE), on the realtime port. */
+    static String realtimeBase(Context c){String h=host(c);return h.isEmpty()?"":scheme(c)+"://"+h+":"+realtimePort(c);}
+    /** WebSocket base, ws:// for http and wss:// for https, on the realtime port. */
+    static String wsBase(Context c){String h=host(c);return h.isEmpty()?"":(scheme(c).equals("https")?"wss":"ws")+"://"+h+":"+realtimePort(c);}
     static String token(Context c){String s=prefs(c).getString("vm_token","");if(s.isEmpty())return "";try{return Vault.open("vm_token",s);}catch(Exception e){return "";}}
     static void token(Context c,String t){try{prefs(c).edit().putString("vm_token",t.isEmpty()?"":Vault.seal("vm_token",t)).apply();}catch(Exception e){AppLog.w("留言令牌保存失败",e);}}
     static boolean configured(Context c){return !host(c).isEmpty()&&!token(c).isEmpty();}

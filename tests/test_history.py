@@ -20,6 +20,24 @@ class Deleting(unittest.TestCase):
     def test_delete_never_leaves_the_recordings_folder(self):
         h=History(self.root);other=self.root/'keep';other.mkdir();i=h.put('call',recording=str(other),end='x');h.delete([i]);self.assertTrue(other.exists());h.db.close()
 
+class FileMessages(unittest.TestCase):
+    def setUp(self):self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name)
+    def tearDown(self):self.tmp.cleanup()
+    def test_incoming_file_parsed(self):
+        h=History(self.root)
+        body=json.dumps({"v":1,"id":"a"*32,"name":"cat.jpg","kind":"image","mime":"image/jpeg","size":2048,"message":"m1","time":1700000000}).encode()
+        aid=h.begin('MESSAGE','cid','1201','1202','1201',body=body,content_type='application/vnd.linefacet.file+json',direction='呼入')
+        row=next(r for r in h.every('message') if r['id']==aid)
+        self.assertEqual(row['file']['id'],'a'*32);self.assertEqual(row['file']['kind'],'image');self.assertEqual(row['file']['name'],'cat.jpg')
+        self.assertIn('cat.jpg',row['text']);self.assertEqual(row.get('content_type'),'application/vnd.linefacet.file+json')
+        h.db.close()
+    def test_plain_text_unaffected(self):
+        h=History(self.root)
+        aid=h.begin('MESSAGE','cid','1201','1202','1201',body='你好世界'.encode(),content_type='text/plain; charset=utf-8',direction='呼入')
+        row=next(r for r in h.every('message') if r['id']==aid)
+        self.assertEqual(row['text'],'你好世界');self.assertIsNone(row.get('file'))
+        h.db.close()
+
 class DeviceReport(unittest.TestCase):
     def test_only_sent_while_agreed(self):
         users={'1201':{'secret':'a'}};seen=[];places=[]

@@ -11,6 +11,9 @@ final class VoicemailEvents {
     interface Sink {void created(String id);void changed(String id);void deleted(String id);void reload();void connected(boolean on);void unauthorized();}
     private final Context c;private final Sink sink;private final Handler ui=new Handler(Looper.getMainLooper());
     private volatile boolean running;private Thread thread;private volatile String cursor;
+    /** Set once a candidate port has upgraded/connected; established distinguishes a connect failure (probe the
+     *  next port) from a drop after a good connection (just reconnect). chosenPort is reused once one works. */
+    private volatile boolean established;private int chosenPort=-1;
     VoicemailEvents(Context c,Sink sink){this.c=c.getApplicationContext();this.sink=sink;}
     void start(){if(running||!Voicemail.configured(c))return;running=true;thread=new Thread(this::loop,"linefacet-voicemail-events");thread.setDaemon(true);thread.start();}
     void stop(){running=false;Thread t=thread;if(t!=null)t.interrupt();thread=null;}
@@ -32,9 +35,24 @@ final class VoicemailEvents {
     private static final class Busy extends IOException {}
     private void post(Runnable r){ui.post(r);}
 
+    /** Try each candidate port until one connects; on a post-connect drop just return (reconnect reuses it). */
+    private boolean probe(String channel,Connector conn)throws IOException {
+        int[] cands=chosenPort>0?new int[]{chosenPort}:Voicemail.realtimeCandidates(c,channel);
+        IOException last=null;
+        for(int port:cands){
+            established=false;
+            try{return conn.run(port);}
+            catch(Unauthorized|Busy e){throw e;}
+            catch(IOException e){if(established)throw e;last=e;if(chosenPort>0)chosenPort=-1;if(!running)break;}
+        }
+        if(last!=null)throw last;return true;
+    }
+    private interface Connector {boolean run(int port)throws IOException;}
+
     // --- SSE (docs 5.3) ---
-    private boolean sse()throws IOException {
-        HttpURLConnection h=(HttpURLConnection)new URL(Voicemail.base(c)+"/v1/voicemail/events").openConnection();
+    private boolean sse()throws IOException {return probe("sse",this::sseOn);}
+    private boolean sseOn(int port)throws IOException {
+        HttpURLConnection h=(HttpURLConnection)new URL(Voicemail.scheme(c)+"://"+Voicemail.host(c)+":"+port+"/v1/voicemail/events").openConnection();
         h.setConnectTimeout(8000);h.setReadTimeout(0);h.setRequestProperty("Authorization","Bearer "+Voicemail.token(c));h.setRequestProperty("Accept","text/event-stream");
         if(cursor!=null)h.setRequestProperty("Last-Event-ID",cursor);
         try{
@@ -42,6 +60,7 @@ final class VoicemailEvents {
             if(code==401||code==403)throw new Unauthorized();
             if(code==429)throw new Busy();
             if(code>=400)throw new IOException("HTTP "+code);
+            established=true;chosenPort=port;
             post(()->sink.connected(true));
             BufferedReader r=new BufferedReader(new InputStreamReader(h.getInputStream(),"UTF-8"));
             String line,event=null;StringBuilder data=new StringBuilder();
@@ -66,8 +85,9 @@ final class VoicemailEvents {
     }
 
     // --- WebSocket (docs 5.1), a compact client so no extra library is needed ---
-    private boolean websocket()throws IOException {
-        String host=Voicemail.host(c);int port=Integer.parseInt(Voicemail.port(c));boolean tls=Voicemail.scheme(c).equals("https");
+    private boolean websocket()throws IOException {return probe("ws",this::websocketOn);}
+    private boolean websocketOn(int port)throws IOException {
+        String host=Voicemail.host(c);boolean tls=Voicemail.scheme(c).equals("https");
         Socket sock=tls?((javax.net.ssl.SSLSocketFactory)javax.net.ssl.SSLSocketFactory.getDefault()).createSocket(host,port):new Socket(host,port);
         try{
             sock.setSoTimeout(0);OutputStream out=sock.getOutputStream();InputStream in=new BufferedInputStream(sock.getInputStream());
@@ -78,6 +98,7 @@ final class VoicemailEvents {
             String l;while((l=readLine(in))!=null&&!l.isEmpty()){}// skip the rest of the handshake response
             if(unauth)throw new Unauthorized();
             if(status==null||!status.contains(" 101"))throw new IOException("握手失败："+status);
+            established=true;chosenPort=port;
             post(()->sink.connected(true));
             while(running){
                 int b0=in.read();if(b0<0)break;int opcode=b0&0x0f;int b1=in.read();if(b1<0)break;boolean masked=(b1&0x80)!=0;long len=b1&0x7f;

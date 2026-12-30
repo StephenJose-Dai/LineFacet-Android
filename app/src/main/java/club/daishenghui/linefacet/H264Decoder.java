@@ -33,6 +33,9 @@ public final class H264Decoder {
             try { f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1); } catch (Exception ignored) {}
             codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
             codec.configure(f, surface, null, 0);
+            // Fill the whole surface and crop the overflow, keeping the aspect ratio, instead of letterboxing
+            // (otherwise a portrait screen showing a differently-shaped frame leaves the background on the sides).
+            try { codec.setVideoScalingMode(MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING); } catch (Exception ignored) {}
             codec.start();
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
             while (!closed) {

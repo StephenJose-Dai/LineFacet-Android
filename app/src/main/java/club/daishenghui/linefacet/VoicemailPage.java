@@ -166,11 +166,12 @@ final class VoicemailPage extends LinearLayout {
         a.add(box,a.txt("端口",13,SECOND,false),-1,-2);EditText port=a.capsule("8766",Voicemail.port(a));port.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);a.add(box,port,-1,-2);a.gap(box,8);
         a.add(box,a.txt("实时通知方式",13,SECOND,false),-1,-2);
         box.addView(seg(new String[]{"WebSocket","SSE"},new String[]{"ws","sse"},sel,1),new LayoutParams(-1,a.dp(44)));a.gap(box,8);
+        a.add(box,a.txt("实时端口（留空自动探测）",13,SECOND,false),-1,-2);EditText rtport=a.capsule("留空自动探测",Voicemail.rtPortRaw(a));rtport.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);a.add(box,rtport,-1,-2);a.gap(box,8);
         a.add(box,a.txt("设备令牌",13,SECOND,false),-1,-2);EditText tok=a.capsule("lfvm1.…",Voicemail.token(a));tok.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);a.add(box,tok,-1,-2);
-        a.gap(box,6);TextView hint=a.txt("连接方式和实时方式要和电脑上服务端的设置一致。地址留空时自动用你登录的 SIP 服务器"+(sip.isEmpty()?"":"（"+sip+"）")+"。",12,SECOND,false);hint.setLineSpacing(a.dp(2),1);a.add(box,hint,-1,-2);
+        a.gap(box,6);TextView hint=a.txt("连接方式和实时方式要和电脑上服务端的设置一致。服务端的实时通知（WebSocket/SSE）常和留言接口不在同一个端口：留空「实时端口」时会自动探测（在 HTTP 端口附近依次尝试并记住连上的那个）；若想固定，可填服务端显示的实时地址端口。地址留空时自动用你登录的 SIP 服务器"+(sip.isEmpty()?"":"（"+sip+"）")+"。",12,SECOND,false);hint.setLineSpacing(a.dp(2),1);a.add(box,hint,-1,-2);
         new AlertDialog.Builder(a).setTitle("语音留言设置").setView(wrap(box)).setNegativeButton("取消",null)
             .setPositiveButton("保存",(d,w)->{
-                Voicemail.scheme(a,sel[0]);Voicemail.realtime(a,sel[1]);Voicemail.host(a,host.getText().toString());Voicemail.port(a,port.getText().toString());Voicemail.token(a,tok.getText().toString());Voicemail.forgetAll(a);
+                Voicemail.scheme(a,sel[0]);Voicemail.realtime(a,sel[1]);Voicemail.host(a,host.getText().toString());Voicemail.port(a,port.getText().toString());Voicemail.rtPort(a,rtport.getText().toString());Voicemail.token(a,tok.getText().toString());Voicemail.forgetAll(a);
                 if(events!=null){events.stop();events=null;}showStatus();resume();
             }).show();
     }

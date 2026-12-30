@@ -5,7 +5,7 @@ import java.io.*;
 /** Shown before the first use and after important changes. Until it is accepted, nothing connects to the network. Also opened from About, for reading only. */
 public final class TermsActivity extends Activity {
     /** Raise when the text in res/raw/terms.txt changes in an important way; everybody is then asked again. */
-    static final int VERSION=9;
+    static final int VERSION=10;
     private static final int INK=0xff202445,SECOND=0xff666b8c,ACCENT=0xff634af1;
     static boolean accepted(Context c){return c.getSharedPreferences("linefacet",MODE_PRIVATE).getInt("terms_version",0)>=VERSION;}
     private int dp(float x){return (int)(getResources().getDisplayMetrics().density*x+.5f);}

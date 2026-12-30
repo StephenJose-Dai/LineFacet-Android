@@ -15,7 +15,7 @@ final class CallScreen extends LinearLayout {
             idle=fill;view=new LinearLayout(getContext());view.setOrientation(VERTICAL);view.setGravity(Gravity.CENTER);icon=new Disc(getContext());icon.setImageResource(image);icon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);int p=dp(size*.26f);icon.setPadding(p,p,p,p);icon.setBackground(circle(fill));
             label=text(text,13,Color.WHITE,false);label.setPadding(0,dp(5),0,0);label.setSingleLine();view.addView(icon,new LayoutParams(dp(size),dp(size)));view.addView(label,new LayoutParams(-2,-2));label.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);icon.setClickable(true);icon.setFocusable(true);icon.setContentDescription(text);icon.setOnClickListener(v->run.run());MainActivity.pressed(icon);
         }
-        void set(boolean on,String text,String description){icon.setBackground(circle(on?ACTIVE:idle));icon.setColorFilter(on?DARK:Color.WHITE);label.setText(text);icon.setContentDescription(description);icon.setSelected(on);}
+        void set(boolean on,String text,String description){icon.setBackground(circle(on?ACTIVE:idle));icon.setColorFilter(on?DARK:Color.WHITE);label.setText(Lang.L(text));icon.setContentDescription(Lang.L(description));icon.setSelected(on);}
         void enable(boolean on){icon.setEnabled(on);view.setAlpha(on?1:.35f);}
     }
     /** Only touches inside the circle count; those next to it do nothing. */
@@ -74,9 +74,11 @@ final class CallScreen extends LinearLayout {
     private final LinearLayout grid,keys;private final FrameLayout panel;private final Round mute,pad,speaker,record,hold,hide,hangup;private final LinearLayout ends,tapRing;private final LockSlide lockRing;
     private final LinearLayout info,work;
     // Video (LAN extension-to-extension): a full-screen remote picture with a small self-preview and its own controls.
-    private final FrameLayout videoLayer;private final SurfaceView remoteSurface;private final TextureView localTexture;private final TextView videoName,videoHint;private final Round videoMute,videoFlip,videoHangup;
+    private final FrameLayout videoLayer;private final SurfaceView remoteSurface;private final TextureView localTexture;private final TextView videoName,videoHint,vdigits;private final Round videoMute,videoSpeaker,videoRecord,videoFlip,videoPad,videoDowngrade,videoCamera,videoHangup;private final LinearLayout videoKeys;
+    /** The “视频” button in the audio layout: upgrades an ongoing voice call to video (re-INVITE). */
+    private final Round toVideo;
     private H264Encoder encoder;private H264Decoder decoder;
-    private boolean videoOn,videoOffered,videoFront=true,videoWanted,surfReady,texReady;
+    private boolean videoOn,videoOffered,videoFront=true,videoWanted,surfReady,texReady,videoKeypad,videoAllowed,cameraOff;
     private boolean muted,recording,held;private int barHeight;
     /** After a tap, the engine needs a moment to report the new state; do not flip the button back meanwhile. */
     private long muteTap,recordTap;
@@ -95,10 +97,11 @@ final class CallScreen extends LinearLayout {
         mute=new Round("静音",R.drawable.ic_call_mic,IDLE,size,()->{muted=!muted;muteTap=now();host.command("mute",muted);paint();});
         pad=new Round("拨号键",R.drawable.ic_call_keypad,IDLE,size,()->showKeys(true));
         speaker=new Round("免提",R.drawable.ic_call_speaker,IDLE,size,()->paintSpeaker(host.toggleSpeaker()));
-        record=new Round("录音",R.drawable.ic_call_record,IDLE,size,()->{recording=!recording;recordTap=now();host.command("record",recording);Toast.makeText(getContext(),recording?"开始录音，请告知对方":"录音已停止",Toast.LENGTH_SHORT).show();paint();});
+        record=new Round("录音",R.drawable.ic_call_record,IDLE,size,()->{recording=!recording;recordTap=now();host.command("record",recording);callToast(recording?"开始录音，请告知对方":"录音已停止");paint();});
         hold=new Round("保持",R.drawable.ic_call_hold,IDLE,size,()->host.command("hold"));
         hide=new Round("收起",R.drawable.ic_call_minimize,IDLE,size,host::minimize);hide.icon.setContentDescription("收起通话界面，通话继续");
-        grid=table(new Round[][]{{mute,pad,speaker},{record,hold,hide}});
+        toVideo=new Round("视频",R.drawable.ic_call_video,IDLE,size,this::askAddVideo);toVideo.icon.setContentDescription("切换到视频通话（仅分机互打）");
+        grid=table(new Round[][]{{mute,pad,speaker},{record,hold,hide},{toVideo}});
         keys=new LinearLayout(c);keys.setOrientation(VERTICAL);
         LinearLayout top=new LinearLayout(c);top.setGravity(Gravity.CENTER_VERTICAL);digits=text("",22,Color.WHITE,true);digits.setSingleLine();digits.setEllipsize(android.text.TextUtils.TruncateAt.START);digits.setGravity(Gravity.CENTER);digits.setPadding(dp(8),0,dp(8),0);top.addView(digits,new LayoutParams(0,-1,1));
         TextView close=text("收起键盘",14,Color.WHITE,true);close.setGravity(Gravity.CENTER);close.setPadding(dp(14),0,dp(14),0);close.setBackground(pill(IDLE));close.setClickable(true);close.setFocusable(true);close.setOnClickListener(v->showKeys(false));top.addView(close,new LayoutParams(-2,-1));keys.addView(top,new LayoutParams(-1,dp(40)));
@@ -139,19 +142,46 @@ final class CallScreen extends LinearLayout {
         });
         videoName=text("",20,Color.WHITE,true);videoName.setGravity(Gravity.CENTER);FrameLayout.LayoutParams np=new FrameLayout.LayoutParams(-1,-2);np.gravity=Gravity.TOP|Gravity.CENTER_HORIZONTAL;np.topMargin=dp(24);videoLayer.addView(videoName,np);
         videoHint=text("",13,SOFT,false);videoHint.setGravity(Gravity.CENTER);FrameLayout.LayoutParams hp=new FrameLayout.LayoutParams(-1,-2);hp.gravity=Gravity.TOP|Gravity.CENTER_HORIZONTAL;hp.topMargin=dp(54);videoLayer.addView(videoHint,hp);
-        int vmain=low?56:64;
+        int vmain=low?48:54;
         videoMute=new Round("静音",R.drawable.ic_call_mic,IDLE,vmain,()->{muted=!muted;muteTap=now();host.command("mute",muted);paint();});
+        videoSpeaker=new Round("免提",R.drawable.ic_call_speaker,IDLE,vmain,()->paintSpeaker(host.toggleSpeaker()));
+        videoRecord=new Round("录音",R.drawable.ic_call_record,IDLE,vmain,()->{recording=!recording;recordTap=now();host.command("record",recording);callToast(recording?"开始录音，请告知对方":"录音已停止");paint();});
         videoFlip=new Round("翻转",R.drawable.ic_call_flip,IDLE,vmain,this::flipCamera);
-        videoHangup=new Round("挂断",R.drawable.ic_call_hangup,RED,vmain,()->host.command("hangup"));
-        LinearLayout vbar=new LinearLayout(c);vbar.setGravity(Gravity.CENTER);for(Round r:new Round[]{videoMute,videoFlip,videoHangup})vbar.addView(r.view,marginView(dp(14)));
-        FrameLayout.LayoutParams bp=new FrameLayout.LayoutParams(-1,-2);bp.gravity=Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL;bp.bottomMargin=dp(28);videoLayer.addView(vbar,bp);
+        videoPad=new Round("拨号键",R.drawable.ic_call_keypad,IDLE,vmain,()->showVideoKeys(true));
+        videoDowngrade=new Round("切语音",R.drawable.ic_call_video,IDLE,vmain,()->{host.command("drop_video");callToast("正在切回语音…");});videoDowngrade.icon.setContentDescription("关闭视频，切回语音通话");
+        videoCamera=new Round("关摄像头",R.drawable.ic_call_video,IDLE,vmain,this::toggleCamera);videoCamera.icon.setContentDescription("关闭本机摄像头，仍可看到对方");
+        videoHangup=new Round("挂断",R.drawable.ic_call_hangup,RED,low?56:64,()->host.command("hangup"));
+        // A DTMF keypad over the video, hidden until 拨号键 is tapped (e.g. navigating an IVR during a video call).
+        videoKeys=new LinearLayout(c);videoKeys.setOrientation(VERTICAL);videoKeys.setBackgroundColor(0xcc000000);videoKeys.setVisibility(GONE);
+        LinearLayout vtop=new LinearLayout(c);vtop.setGravity(Gravity.CENTER_VERTICAL);vdigits=text("",22,Color.WHITE,true);vdigits.setSingleLine();vdigits.setEllipsize(android.text.TextUtils.TruncateAt.START);vdigits.setGravity(Gravity.CENTER);vdigits.setPadding(dp(8),0,dp(8),0);vtop.addView(vdigits,new LayoutParams(0,-1,1));
+        TextView vclose=text("收起键盘",14,Color.WHITE,true);vclose.setGravity(Gravity.CENTER);vclose.setPadding(dp(14),0,dp(14),0);vclose.setBackground(pill(IDLE));vclose.setClickable(true);vclose.setFocusable(true);vclose.setOnClickListener(v->showVideoKeys(false));vtop.addView(vclose,new LayoutParams(-2,-1));videoKeys.addView(vtop,new LayoutParams(-1,dp(44)));
+        String[] vall={"1","2","3","4","5","6","7","8","9","*","0","#"};
+        for(int r=0;r<4;r++){LinearLayout line=new LinearLayout(c);for(int i=0;i<3;i++){String k=vall[r*3+i];TextView b=text(k,24,Color.WHITE,true);b.setGravity(Gravity.CENTER);b.setBackground(pill(IDLE));b.setClickable(true);b.setFocusable(true);b.setSoundEffectsEnabled(false);b.setOnClickListener(v->{sent.append(k);vdigits.setText(sent);host.key(k);});LayoutParams p=new LayoutParams(0,-1,1);p.setMargins(dp(6),dp(6),dp(6),dp(6));line.addView(b,p);}videoKeys.addView(line,new LayoutParams(-1,0,1));}
+        // Two rows of controls so the buttons fit a phone width, with the big hangup below.
+        LinearLayout vrow1=new LinearLayout(c);vrow1.setGravity(Gravity.CENTER);for(Round r:new Round[]{videoMute,videoSpeaker,videoRecord,videoPad})vrow1.addView(r.view,marginView(dp(8)));
+        LinearLayout vrow2=new LinearLayout(c);vrow2.setGravity(Gravity.CENTER);for(Round r:new Round[]{videoCamera,videoFlip,videoDowngrade})vrow2.addView(r.view,marginView(dp(8)));
+        LinearLayout vbar=new LinearLayout(c);vbar.setOrientation(VERTICAL);vbar.setGravity(Gravity.CENTER_HORIZONTAL);vbar.addView(vrow1,new LayoutParams(-2,-2));View vg1=new View(c);vbar.addView(vg1,new LayoutParams(1,dp(10)));vbar.addView(vrow2,new LayoutParams(-2,-2));View vgap=new View(c);vbar.addView(vgap,new LayoutParams(1,dp(14)));vbar.addView(videoHangup.view,new LayoutParams(-2,-2));
+        FrameLayout.LayoutParams bp=new FrameLayout.LayoutParams(-1,-2);bp.gravity=Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL;bp.bottomMargin=dp(24);videoLayer.addView(vbar,bp);
+        FrameLayout.LayoutParams kp=new FrameLayout.LayoutParams(-1,-1);videoLayer.addView(videoKeys,kp);
         addView(videoLayer,new LayoutParams(-1,-1));
         digits.setText(sent);
     }
     private LayoutParams marginView(int m){LayoutParams p=new LayoutParams(-2,-2);p.setMargins(m,0,m,0);return p;}
     /** Flip front/back; the encoder restarts and emits a fresh keyframe, the preview mirrors the front lens. */
     private void flipCamera(){videoFront=!videoFront;if(encoder!=null)encoder.flip();if(localTexture!=null)localTexture.setScaleX(videoFront?-1:1);videoFlip.set(false,videoFront?"转后置":"转前置","切换前后摄像头");}
-    private void startEncoder(){if(!videoWanted||!texReady||encoder!=null)return;android.graphics.SurfaceTexture st=localTexture.getSurfaceTexture();if(st==null)return;st.setDefaultBufferSize(1280,720);localTexture.setScaleX(videoFront?-1:1);encoder=new H264Encoder();encoder.open(videoFront,new Surface(st));}
+    /** Turn the local camera off/on during a video call: stop the encoder (the camera closes) but keep receiving. */
+    private void toggleCamera(){
+        cameraOff=!cameraOff;
+        if(cameraOff){stopEncoder();if(localTexture!=null)localTexture.setVisibility(INVISIBLE);}
+        else{if(localTexture!=null)localTexture.setVisibility(VISIBLE);startEncoder();}
+        paintCamera();
+    }
+    private void paintCamera(){
+        videoCamera.icon.setImageResource(cameraOff?R.drawable.ic_call_camera_off:R.drawable.ic_call_video);
+        videoCamera.set(cameraOff,cameraOff?"开摄像头":"关摄像头",cameraOff?"摄像头已关闭，点击开启":"关闭本机摄像头，仍可看到对方");
+        videoFlip.enable(!cameraOff);set(videoHint,cameraOff?"摄像头已关闭":videoHint.getText().toString());
+    }
+    private void startEncoder(){if(!videoWanted||!texReady||encoder!=null||cameraOff)return;android.graphics.SurfaceTexture st=localTexture.getSurfaceTexture();if(st==null)return;st.setDefaultBufferSize(1280,720);localTexture.setScaleX(videoFront?-1:1);encoder=new H264Encoder();encoder.open(videoFront,new Surface(st));}
     private void stopEncoder(){if(encoder!=null){encoder.release();encoder=null;}}
     private void startDecoder(){if(!videoWanted||!surfReady||decoder!=null)return;decoder=new H264Decoder(remoteSurface.getHolder().getSurface());decoder.start();}
     private void stopDecoder(){if(decoder!=null){decoder.release();decoder=null;}}
@@ -160,7 +190,7 @@ final class CallScreen extends LinearLayout {
     /** Shown during an emergency call instead of other hints. */
     void place(String text){if(!text.equals(place)){place=text;avatar.setVisibility(text.isEmpty()?VISIBLE:GONE);note.setTextSize(text.isEmpty()?13:17);note.setTextColor(text.isEmpty()?SOFT:Color.WHITE);note.setMaxLines(text.isEmpty()?3:5);}}
     /** True when Back only closed the keypad. */
-    boolean back(){if(!keypad||keys.getVisibility()!=VISIBLE)return false;showKeys(false);return true;}
+    boolean back(){if(videoOn&&videoKeypad){showVideoKeys(false);return true;}if(!keypad||keys.getVisibility()!=VISIBLE)return false;showKeys(false);return true;}
     void update(JSONObject s,String contact,Avatars.Face face,boolean speakerOn){
         avatar.show(face);
         String state=s.optString("state"),peer=s.optString("peer"),detail=s.optString("detail"),ended=s.optString("ended");boolean ringing=state.equals("ringing"),active=state.equals("active");
@@ -171,28 +201,38 @@ final class CallScreen extends LinearLayout {
         set(status,ringing?(videoOffered?"视频来电":"来电"):active?(held?"通话保持 · ":"")+time+(recording?" · ● 录音中":""):ended.isEmpty()?"呼叫中":ended);
         set(note,!place.isEmpty()?place:active&&!detail.startsWith("已接通")?detail:"");
         boolean locked=ringing&&isLocked();panel.setVisibility(ringing?INVISIBLE:VISIBLE);lockRing.setVisibility(locked?VISIBLE:GONE);tapRing.setVisibility(ringing&&!locked?VISIBLE:GONE);ends.setVisibility(ringing?GONE:VISIBLE);mute.enable(ended.isEmpty());record.enable(ended.isEmpty());
-        pad.enable(active);hold.enable(active);if(!active)keypad=false;grid.setVisibility(keypad?INVISIBLE:VISIBLE);keys.setVisibility(keypad?VISIBLE:GONE);paint();paintSpeaker(speakerOn);
+        pad.enable(active);hold.enable(active);if(!active)keypad=false;grid.setVisibility(keypad?INVISIBLE:VISIBLE);keys.setVisibility(keypad?VISIBLE:GONE);
+        // “视频” upgrade button: only while a voice call is up and the account allows extension video.
+        videoAllowed=s.optBoolean("video_allowed");boolean canUpgrade=active&&videoAllowed&&!nowVideo;View vr=(View)toVideo.view.getParent();if(vr!=null)vr.setVisibility(canUpgrade?VISIBLE:GONE);toVideo.enable(canUpgrade&&ended.isEmpty());
+        paint();paintSpeaker(speakerOn);
         setVideo(nowVideo,contact.isEmpty()?user:contact,time);
     }
     /** Switch between the audio layout and the full-screen video layout, starting/stopping the codec. */
     private void setVideo(boolean on,String who,String time){
         if(videoOn!=on){videoOn=on;videoWanted=on;videoLayer.setVisibility(on?VISIBLE:GONE);info.setVisibility(on?GONE:VISIBLE);work.setVisibility(on?GONE:VISIBLE);
-            if(on){VideoLink.active(true);startDecoder();startEncoder();}else{VideoLink.active(false);stopEncoder();stopDecoder();}}
-        if(on){set(videoName,who);set(videoHint,time);videoMute.icon.setImageResource(muted?R.drawable.ic_call_mic_off:R.drawable.ic_call_mic);videoMute.set(muted,muted?"已静音":"静音",muted?"已静音，点击取消":"静音");videoFlip.set(false,videoFront?"转后置":"转前置","切换前后摄像头");}
+            if(on){cameraOff=false;if(localTexture!=null)localTexture.setVisibility(VISIBLE);VideoLink.active(true);startDecoder();startEncoder();paintCamera();}else{VideoLink.active(false);stopEncoder();stopDecoder();showVideoKeys(false);}}
+        if(on){set(videoName,who);if(!cameraOff)set(videoHint,time);videoFlip.set(false,videoFront?"转后置":"转前置","切换前后摄像头");}
     }
+    private void showVideoKeys(boolean on){videoKeypad=on;videoKeys.setVisibility(on?VISIBLE:GONE);if(on)vdigits.setText(sent);}
+    /** The “视频” button: upgrade a voice call to video (re-INVITE). The engine adds video within the current dialog. */
+    private void askAddVideo(){if(!videoAllowed){callToast("当前通话不支持视频（需分机互打）");return;}host.command("add_video");callToast("正在请求开启视频…");}
     private boolean isLocked(){android.app.KeyguardManager k=(android.app.KeyguardManager)getContext().getSystemService(Context.KEYGUARD_SERVICE);return k!=null&&k.isKeyguardLocked();}
     private void paint(){
         mute.icon.setImageResource(muted?R.drawable.ic_call_mic_off:R.drawable.ic_call_mic);mute.set(muted,muted?"已静音":"静音",muted?"已静音，点击取消":"静音");
         record.set(recording,recording?"录音中":"录音",recording?"正在录音，点击停止":"开始录音");if(recording)record.icon.setColorFilter(RED);
         hold.set(held,held?"恢复":"保持",held?"通话已保持，点击恢复":"保持通话");
+        // Mirror mute/record state onto the video controls so both layouts stay in step.
+        videoMute.icon.setImageResource(muted?R.drawable.ic_call_mic_off:R.drawable.ic_call_mic);videoMute.set(muted,muted?"已静音":"静音",muted?"已静音，点击取消":"静音");
+        videoRecord.set(recording,recording?"录音中":"录音",recording?"正在录音，点击停止":"开始录音");if(recording)videoRecord.icon.setColorFilter(RED);
     }
-    private void paintSpeaker(boolean on){speaker.set(on,on?"免提开":"免提",on?"免提已打开，点击关闭":"打开免提");}
+    private void paintSpeaker(boolean on){speaker.set(on,on?"免提开":"免提",on?"免提已打开，点击关闭":"打开免提");videoSpeaker.set(on,on?"免提开":"免提",on?"免提已打开，点击关闭":"打开免提");}
     private void showKeys(boolean on){keypad=on;grid.setVisibility(on?INVISIBLE:VISIBLE);keys.setVisibility(on?VISIBLE:GONE);}
     /** 1202 for sip:1202@server; other text unchanged. */
     static String shortNumber(String peer){return Numbers.user(peer);}
-    private static void set(TextView t,String s){if(!s.contentEquals(t.getText()))t.setText(s);}
+    private static void set(TextView t,String s){String v=Lang.L(s);if(!v.contentEquals(t.getText()))t.setText(v);}
     private LinearLayout table(Round[][] rows){LinearLayout out=new LinearLayout(getContext());out.setOrientation(VERTICAL);for(Round[] r:rows){LinearLayout line=new LinearLayout(getContext());for(Round b:r)line.addView(b.view,new LayoutParams(0,-1,1));out.addView(line,new LayoutParams(-1,0,1));}return out;}
-    private TextView text(String s,float size,int color,boolean bold){TextView t=new TextView(getContext());t.setText(s);t.setTextSize(size);t.setTextColor(color);t.setShadowLayer(dp(3),0,dp(1),0x99000000);if(bold)t.setTypeface(Typeface.DEFAULT,Typeface.BOLD);return t;}
+    private void callToast(String s){Toast.makeText(getContext(),Lang.L(s),Toast.LENGTH_SHORT).show();}
+    private TextView text(String s,float size,int color,boolean bold){TextView t=new TextView(getContext());t.setText(Lang.L(s));t.setTextSize(size);t.setTextColor(color);t.setShadowLayer(dp(3),0,dp(1),0x99000000);if(bold)t.setTypeface(Typeface.DEFAULT,Typeface.BOLD);return t;}
     private Drawable circle(int color){GradientDrawable g=new GradientDrawable();g.setShape(GradientDrawable.OVAL);g.setColor(color);return g;}
     private Drawable pill(int color){GradientDrawable g=new GradientDrawable();g.setCornerRadius(dp(24));g.setColor(color);return g;}
     private int dp(float x){return (int)(getResources().getDisplayMetrics().density*x+.5f);}
