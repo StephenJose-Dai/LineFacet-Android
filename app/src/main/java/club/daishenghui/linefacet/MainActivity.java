@@ -4,7 +4,7 @@ import android.Manifest;import android.app.*;import android.content.*;import and
 /** Adaptive native Android UI. Layout is based on actual available width and height in dp. */
 public final class MainActivity extends Activity {
     private static final int INK=0xff202445,SECOND=0xff666b8c,ACCENT=0xff634af1,LIGHT=0xffeef0fc,WHITE=0xfffafaff,GREEN=0xff19b967,RED=0xffdc465d;
-    private final Handler timer=new Handler(Looper.getMainLooper());private LinearLayout root,body,nav,detailPane;private TextView status,account,number,callButton,videoButton,hang,callBack;private LinearLayout callCard;private Runnable backgroundStatus;private LinearLayout dynamic;private int page=0;private String digits="",lastRender="",lastState="";private boolean volumeWarned=false,wide,expanded,shortScreen,waitingVideo;private Runnable pendingCamera,pendingCameraDeny;private String chatPeer="";private final java.util.ArrayList<String> smsTo=new java.util.ArrayList<>();private final java.util.Map<String,String> drafts=new java.util.HashMap<>();private JSONObject pending;private MediaPlayer player;private android.content.SharedPreferences prefs;
+    private final Handler timer=new Handler(Looper.getMainLooper());private LinearLayout root,body,nav,detailPane;private TextView status,account,number,callButton,videoButton,conferenceButton,hang,callBack;private LinearLayout callCard;private Runnable backgroundStatus;private LinearLayout dynamic;private int page=0;private String digits="",lastRender="",lastState="";private boolean volumeWarned=false,wide,expanded,shortScreen,waitingVideo;private Runnable pendingCamera,pendingCameraDeny;private String chatPeer="";private final java.util.ArrayList<String> smsTo=new java.util.ArrayList<>();private final java.util.Map<String,String> drafts=new java.util.HashMap<>();private JSONObject pending;private MediaPlayer player;private android.content.SharedPreferences prefs;
     private CallIsland island;
     private static final int MORE=5,TONE_RING=6,TONE_SMS=7,TONE_WAIT=8,BLOCK=9,CHAT=10,NEW_SMS=11,ABOUT=12,VOICEMAIL=13;
     /** Pages that fill the screen, without title bar and navigation. */
@@ -18,6 +18,7 @@ public final class MainActivity extends Activity {
         @Override public void command(String name,Object... args){cmd(name,args);}
         @Override public boolean toggleSpeaker(){PhoneService s=PhoneService.instance;return s!=null&&s.toggleSpeaker();}
         @Override public void key(String k){MainActivity.this.key(k);}
+        @Override public void conference(boolean members){conferenceUi(members);}
         @Override public void minimize(){
             KeyguardManager k=(KeyguardManager)getSystemService(KEYGUARD_SERVICE);if(!k.isKeyguardLocked()){callHidden=true;refresh();return;}
             // Other pages must not be visible above the lock screen.
@@ -100,6 +101,7 @@ public final class MainActivity extends Activity {
         String[] keys={"1","2","3","4","5","6","7","8","9","*","0","#"};String[] marks={"","ABC","DEF","GHI","JKL","MNO","PQRS","TUV","WXYZ","","+",""};for(int r=0;r<4;r++){LinearLayout rr=row();flex(dial,rr,false,1);for(int col=0;col<3;col++){int i=r*3+col;LinearLayout k=column();k.setGravity(Gravity.CENTER);k.setBackground(bg(0xffeff0ff,30));k.setElevation(dp(1));TextView a=txt(keys[i],letters?28:24,INK,true);a.setIncludeFontPadding(false);a.setGravity(Gravity.CENTER);add(k,a,match,wrap);if(letters&&!marks[i].isEmpty()){TextView b=txt(marks[i],i==10?14:11,i==10?ACCENT:SECOND,i==10);b.setIncludeFontPadding(false);b.setGravity(Gravity.CENTER);add(k,b,match,wrap);}LinearLayout.LayoutParams kp=new LinearLayout.LayoutParams(0,match,1);kp.setMargins(dp(3),dp(3),dp(3),dp(3));rr.addView(k,kp);k.setContentDescription(i==10?"0，长按输入加号":keys[i]);k.setSoundEffectsEnabled(false);k.setOnClickListener(v->key(keys[i]));if(i==10)k.setOnLongClickListener(v->{key("+");return true;});}}
         gap(dial,6);LinearLayout actions=row();callButton=action("☎  拨打",Color.WHITE,GREEN,this::callAction);actions.addView(callButton,new LinearLayout.LayoutParams(0,dp(48),1));
         videoButton=action("🎥",Color.WHITE,ACCENT,this::videoCallAction);videoButton.setContentDescription("视频通话（仅限分机互打）");LinearLayout.LayoutParams vp=new LinearLayout.LayoutParams(dp(60),dp(48));vp.leftMargin=dp(7);actions.addView(videoButton,vp);videoButton.setVisibility(snap().optBoolean("video_allowed")?View.VISIBLE:View.GONE);
+        conferenceButton=action("👥",Color.WHITE,ACCENT,this::conferenceAction);conferenceButton.setContentDescription("发起多方会议（仅限分机）");LinearLayout.LayoutParams cfp=new LinearLayout.LayoutParams(dp(60),dp(48));cfp.leftMargin=dp(7);actions.addView(conferenceButton,cfp);conferenceButton.setVisibility(Conference.offered(snap())?View.VISIBLE:View.GONE);
         hang=action("挂断",Color.WHITE,RED,()->{if(state().equals("ringing")){callHidden=false;refresh();}else cmd("hangup");});LinearLayout.LayoutParams hp=new LinearLayout.LayoutParams(dp(64),dp(48));hp.leftMargin=dp(7);actions.addView(hang,hp);add(dial,actions,match,48);updateNumber();
     }
     /** Above the keypad: recent calls, or what fits the digits typed so far. */
@@ -160,9 +162,34 @@ public final class MainActivity extends Activity {
         if(!snap().optBoolean("video_allowed")){toast("当前账户不支持视频通话");return;}
         ensureCamera(()->callAction(true));
     }
+    private String own(){return prefs.getString("user","");}
+    private final Conference.Cmd conferenceCmd=this::cmd;
+    /** 👥 on the dialer: pick extensions and start a server-mixed conference (voice or video). */
+    private void conferenceAction(){
+        if(CallIsland.visibleFor(state())){callHidden=false;refresh();return;}
+        if(!Conference.offered(snap())){toast("服务器未开启会议功能");return;}
+        if(!state().equals("ready")){toast("没有连接到服务器");return;}
+        Conference.start(this,snap(),own(),conferenceCmd,this::ensureCamera);
+    }
+    /** From the call screen: 加人 (also turns a two-party extension call into a conference) or 成员. */
+    private void conferenceUi(boolean members){
+        if(members)Conference.members(this,snap(),own(),conferenceCmd);else Conference.add(this,snap(),own(),snap().optString("peer"),conferenceCmd);
+    }
+    private String upgradeShown="";private AlertDialog upgradeDialog;
+    /** The server refused this version: explain once per refusal, keep the account, offer update and retry. */
+    private void checkUpgrade(){
+        JSONObject u=snap().optJSONObject("upgrade");
+        if(u==null){upgradeShown="";if(upgradeDialog!=null&&upgradeDialog.isShowing())upgradeDialog.dismiss();upgradeDialog=null;return;}
+        String key=u.toString();if(key.equals(upgradeShown)||!visible)return;upgradeShown=key;
+        upgradeDialog=Conference.upgrade(this,u,()->{PhoneService p=PhoneService.instance;if(p!=null){p.retryLogin();toast("正在重新登录");}},()->AppUpdater.check(this,true));
+    }
+    private boolean versionRefused(){return snap().optJSONObject("upgrade")!=null;}
     private void callAction(boolean video){
         String s=state();if(s.equals("ringing")){callHidden=false;refresh();return;}if(CallIsland.visibleFor(s))return;if(digits.isEmpty()){toast("请输入号码");return;}if(CallScreen.shortNumber(digits).equals(prefs.getString("user",""))){toast("不能拨打自己的分机");return;}
-        digits=Numbers.clean(digits);String to=Numbers.emergency(digits)?Numbers.key(digits):digits;if(call(to,video))return;
+        digits=Numbers.clean(digits);String to=Numbers.emergency(digits)?Numbers.key(digits):digits;
+        // Version too low: the server will not take calls until the app is updated, but 110/119/120 still work by SIM.
+        if(versionRefused()){if(Numbers.emergency(to))offerPhone(to,Lang.L("版本太低，网络电话暂时不能用"));else{upgradeShown="";checkUpgrade();}return;}
+        if(call(to,video))return;
         if(PhoneService.instance==null){if(Numbers.emergency(to))offerPhone(to,"没有连接到服务器");else toast("没有连接到服务器");return;}waiting=to;waitingVideo=video;waitingSince=SystemClock.elapsedRealtime();toast("正在连接，连上后自动拨打");
     }
     private boolean call(String to){return call(to,false);}
@@ -201,8 +228,8 @@ public final class MainActivity extends Activity {
         if(checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED){send("answer",true);return;}
         pendingCamera=()->send("answer",true);pendingCameraDeny=()->send("answer",false);requestPermissions(new String[]{Manifest.permission.CAMERA},14);
     }
-    private void refresh(){if(mayUse()!=located){build();return;}if(!located)return;if(SignIn.active(this)!=signedIn){page=0;build();return;}if(!signedIn){syncLogin();return;}loginTried=false;loginProblem="";if(status==null)return;checkMessageResult();dialWaiting();offerUdp();String s=state();if(preview!=null&&CallIsland.visibleFor(s))stopPreview();boolean showIsland=CallIsland.visibleFor(s)&&prefs.getBoolean("call_island",true);island.setVisibility(showIsland?View.VISIBLE:View.GONE);status.setVisibility(showIsland?View.GONE:View.VISIBLE);if(showIsland)island.update(snap());status.setText(label(s));if(!s.equals(lastState)){boolean was=CallIsland.visibleFor(lastState),now=CallIsland.visibleFor(s);if(s.equals("active"))sendCameraState();if(now&&!was&&!lastState.isEmpty()){callHidden=false;CallScreen.reset();callPhoto=null;}if(was&&!now){callHidden=false;callPhoto=null;backdrop.set(null);Backdrops.prepare(this);String why=snap().optString("detail");if(visible&&!why.startsWith("已取消")&&(why.contains("失败")||why.contains("中断")||why.contains("未确认"))&&!why.contains("要求使用 UDP")){if(Numbers.emergency(lastPeer))offerPhone(Numbers.key(lastPeer),why);else if(!why.contains("呼叫失败"))toast(why);}}if(now!=was)overLockScreen(now);lastState=s;setVolumeControlStream(s.equals("active")||s.equals("dialing")?android.media.AudioManager.STREAM_VOICE_CALL:s.equals("ringing")?android.media.AudioManager.STREAM_RING:android.media.AudioManager.STREAM_MUSIC);}
-        if(page==0&&callCard!=null){boolean active=s.equals("active");updateNumber();boolean busy=active||s.equals("dialing")||s.equals("ringing");callButton.setText(s.equals("ringing")?"☎  来电":"☎  拨打");callButton.setEnabled(!busy||s.equals("ringing"));callButton.setAlpha(callButton.isEnabled()?1:.5f);hang.setVisibility(busy&&!s.equals("ringing")?View.VISIBLE:View.GONE);callCard.setVisibility(busy?View.VISIBLE:View.GONE);if(videoButton!=null)videoButton.setVisibility(!busy&&snap().optBoolean("video_allowed")?View.VISIBLE:View.GONE);}
+    private void refresh(){if(mayUse()!=located){build();return;}if(!located)return;checkUpgrade();if(SignIn.active(this)!=signedIn){page=0;build();return;}if(!signedIn){syncLogin();return;}loginTried=false;loginProblem="";if(status==null)return;checkMessageResult();dialWaiting();offerUdp();String s=state();if(preview!=null&&CallIsland.visibleFor(s))stopPreview();boolean showIsland=CallIsland.visibleFor(s)&&prefs.getBoolean("call_island",true);island.setVisibility(showIsland?View.VISIBLE:View.GONE);status.setVisibility(showIsland?View.GONE:View.VISIBLE);if(showIsland)island.update(snap());status.setText(label(s));if(!s.equals(lastState)){boolean was=CallIsland.visibleFor(lastState),now=CallIsland.visibleFor(s);if(s.equals("active"))sendCameraState();if(now&&!was&&!lastState.isEmpty()){callHidden=false;CallScreen.reset();callPhoto=null;}if(was&&!now){callHidden=false;callPhoto=null;backdrop.set(null);Backdrops.prepare(this);String why=snap().optString("detail");if(visible&&!why.startsWith("已取消")&&(why.contains("失败")||why.contains("中断")||why.contains("未确认"))&&!why.contains("要求使用 UDP")){if(Numbers.emergency(lastPeer))offerPhone(Numbers.key(lastPeer),why);else if(!why.contains("呼叫失败"))toast(why);}}if(now!=was)overLockScreen(now);lastState=s;setVolumeControlStream(s.equals("active")||s.equals("dialing")?android.media.AudioManager.STREAM_VOICE_CALL:s.equals("ringing")?android.media.AudioManager.STREAM_RING:android.media.AudioManager.STREAM_MUSIC);}
+        if(page==0&&callCard!=null){boolean active=s.equals("active");updateNumber();boolean busy=active||s.equals("dialing")||s.equals("ringing");callButton.setText(s.equals("ringing")?"☎  来电":"☎  拨打");callButton.setEnabled(!busy||s.equals("ringing"));callButton.setAlpha(callButton.isEnabled()?1:.5f);hang.setVisibility(busy&&!s.equals("ringing")?View.VISIBLE:View.GONE);callCard.setVisibility(busy?View.VISIBLE:View.GONE);if(videoButton!=null)videoButton.setVisibility(!busy&&snap().optBoolean("video_allowed")?View.VISIBLE:View.GONE);if(conferenceButton!=null)conferenceButton.setVisibility(!busy&&Conference.offered(snap())?View.VISIBLE:View.GONE);}
         syncCallScreen(s);if(s.equals("ready")&&visible&&located&&!guideShown&&!GuideActivity.seen(this)){guideShown=true;startActivity(new Intent(this,GuideActivity.class));}else if(s.equals("ready"))suggestBackground();
         String sig=page+":"+BrandIcons.version+":"+arr("calls").toString()+":"+arr("messages").toString()+":"+(page==ABOUT?AppLog.version:0);if(!sig.equals(lastRender)){lastRender=sig;if(page==0&&detailPane!=null)dialTop();else if(records!=null)records.reload();else if(chat!=null)chat.reload();else if(page==ABOUT&&dynamic!=null){dynamic.removeAllViews();java.util.List<String> logs=AppLog.recent();if(logs.isEmpty())add(dynamic,txt("暂无日志",12,SECOND,false),match,wrap);for(String line:logs.subList(Math.max(0,logs.size()-60),logs.size()))add(dynamic,txt(line,12,SECOND,false),match,wrap);}}}
     /** Only a call may appear above the lock screen; everything else in the app stays behind it. */
@@ -345,7 +372,10 @@ public final class MainActivity extends Activity {
     void callTo(String peer){if(CallIsland.visibleFor(state())){toast("请先结束通话");return;}digits=peer;select(0);callAction();}
     private void callOptions(JSONObject o){
         String peer=o.optString("target");menu(Contacts.nameOrNumber(this,peer),m->{
-            m.add("回拨",()->callTo(peer));m.add("发短信",()->writeTo(peer));File all=Recordings.find(o,Recordings.ALL),mine=Recordings.find(o,Recordings.MINE),theirs=Recordings.find(o,Recordings.THEIRS);
+            String meeting=o.optString("conference");
+            if(!meeting.isEmpty()&&Conference.offered(snap()))m.add("回到会议",()->{if(!state().equals("ready")){toast(CallIsland.visibleFor(state())?"请先结束通话":"没有连接到服务器");return;}cmd("rejoin",meeting,false);});
+            if(Conference.title(peer)==null){m.add("回拨",()->callTo(peer));m.add("发短信",()->writeTo(peer));}else if(Conference.offered(snap()))m.add("再开一次会议",()->{if(!state().equals("ready")){toast("没有连接到服务器");return;}cmd("conference",new JSONArray(java.util.Arrays.asList(CallScreen.shortNumber(peer).split("\\*"))),false);});
+            File all=Recordings.find(o,Recordings.ALL),mine=Recordings.find(o,Recordings.MINE),theirs=Recordings.find(o,Recordings.THEIRS);
             if(all!=null){m.add("播放完整通话录音",()->play(o,all));m.add("导出完整通话录音",()->exportRecording(o,all));}if(mine!=null)m.add("只听我方声音",()->play(o,mine));if(theirs!=null)m.add("只听对方声音",()->play(o,theirs));
             addressMenu(m,peer);if(Recordings.finished(o))m.add("删除…",()->RecordList.delete(this,RecordList.CALLS,java.util.Collections.singletonList(o.optString("id")),()->{},this::reloadRecords));
         });
@@ -661,7 +691,8 @@ public final class MainActivity extends Activity {
     }
     private LinearLayout labelled(String name,View field){LinearLayout l=column();TextView t=txt(name,13,SECOND,true);t.setPadding(dp(6),0,0,dp(5));add(l,t,match,wrap);add(l,field,match,wrap);return l;}
     private void syncLogin(){
-        if(loginStatus==null)return;if(loginTried&&loginProblem.isEmpty()&&SystemClock.elapsedRealtime()-loginAt>30000)loginProblem="连接超时，请检查服务器地址后重试";boolean busy=(loginTried&&loginProblem.isEmpty())||(loginProblem.isEmpty()&&(state().equals("registering")||snap().optBoolean("retrying")));String text=busy?"正在连接服务器…":!loginProblem.isEmpty()?loginProblem:"";
+        if(loginStatus==null)return;JSONObject refusal=snap().optJSONObject("upgrade");if(refusal!=null&&loginTried)loginProblem=Conference.upgradeLine(refusal);
+        if(loginTried&&loginProblem.isEmpty()&&SystemClock.elapsedRealtime()-loginAt>30000)loginProblem="连接超时，请检查服务器地址后重试";boolean busy=(loginTried&&loginProblem.isEmpty())||(loginProblem.isEmpty()&&(state().equals("registering")||snap().optBoolean("retrying")));String text=busy?"正在连接服务器…":!loginProblem.isEmpty()?loginProblem:"";
         loginButton.setText(busy?"正在连接…":"连接");loginButton.setAlpha(busy?.6f:1);loginStatus.setText(text);loginStatus.setTextColor(busy?SECOND:RED);loginStatus.setVisibility(text.isEmpty()?View.GONE:View.VISIBLE);
     }
     private LinearLayout accountSettings(){

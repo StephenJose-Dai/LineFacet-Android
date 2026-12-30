@@ -78,6 +78,8 @@ public final class PhoneService extends Service {
         if(!on&&!suspended&&!state.equals("active")&&!state.equals("dialing")){suspended=true;sendReport(true);command("disconnect",new JSONArray());}
         else if(on&&suspended){suspended=false;connect();}
     }
+    /** "重试" after a version refusal (or after updating): log in again with the saved account. */
+    void retryLogin(){if(account!=null&&!closing&&!suspended)connect();}
     private void connect(){
         try{Position.serve(this,true);account.put("network",Position.network(this)).put("location",Position.report(this)).put("device",DeviceReport.header(this)).put("block",Blocker.rules(this)).put("record",getSharedPreferences("linefacet",MODE_PRIVATE).getBoolean("record",false));}catch(JSONException ignored){}
         command("connect",new JSONArray().put(account));

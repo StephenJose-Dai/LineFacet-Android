@@ -90,7 +90,9 @@ final class Position {
         String v4="",v6="";try{android.net.ConnectivityManager m=(android.net.ConnectivityManager)c.getSystemService(Context.CONNECTIVITY_SERVICE);android.net.LinkProperties p=m.getLinkProperties(m.getActiveNetwork());
             if(p!=null)for(android.net.LinkAddress x:p.getLinkAddresses()){java.net.InetAddress i=x.getAddress();if(i.isLoopbackAddress()||i.isLinkLocalAddress())continue;String t=i.getHostAddress();if(i instanceof java.net.Inet4Address){if(v4.isEmpty())v4=t;}else if(v6.isEmpty())v6=t.replaceFirst("%.*","");}
         }catch(RuntimeException e){AppLog.w("无法读取本机 IP",e);}
-        List<String> out=new ArrayList<>();if(DeviceReport.enabled(c)){out.add("brand="+plain(Build.BRAND));out.add("model="+plain(Build.MODEL));out.add("os=Android "+plain(Build.VERSION.RELEASE));out.add("app="+BuildConfig.VERSION_NAME);}
+        List<String> out=new ArrayList<>();if(DeviceReport.enabled(c)){out.add("brand="+plain(Build.BRAND));out.add("model="+plain(Build.MODEL));}
+        // System and version always go along: the server refuses clients below its minimum version (V26.12.292000+).
+        out.add("os=Android "+plain(Build.VERSION.RELEASE));out.add("app="+BuildConfig.VERSION_NAME);
         if(!v4.isEmpty())out.add("ipv4="+v4);if(!v6.isEmpty())out.add("ipv6="+v6);return android.text.TextUtils.join("; ",out);
     }
     private static String plain(String s){String x=s.replaceAll("[;\\p{Cntrl}]"," ").trim();return x.substring(0,Math.min(40,x.length()));}

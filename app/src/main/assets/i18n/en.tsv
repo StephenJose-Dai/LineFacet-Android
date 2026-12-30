@@ -106,6 +106,7 @@ LineFacet 使用条款与隐私说明	LineFacet Terms of Use & Privacy Notice
 0，长按输入加号	0, long-press for plus
 ☎  拨打	☎  Call
 视频通话（仅限分机互打）	Video call (extension-to-extension only)
+发起多方会议（仅限分机）	Start a conference (extensions only)
 挂断	Hang up
 ＋  拨打国外号码	＋  Call overseas number
 呼叫 	Calling 
@@ -128,8 +129,11 @@ LineFacet 使用条款与隐私说明	LineFacet Terms of Use & Privacy Notice
 这台设备没有电话功能	This device has no phone feature
 请输入号码	Enter a number
 当前账户不支持视频通话	This account doesn’t support video calls
-不能拨打自己的分机	You can’t call your own extension
+服务器未开启会议功能	Conferences are not enabled on the server
 没有连接到服务器	Not connected to the server
+正在重新登录	Signing in again
+不能拨打自己的分机	You can’t call your own extension
+版本太低，网络电话暂时不能用	This version is too old, so internet calls are unavailable for now
 正在连接，连上后自动拨打	Connecting—will dial once connected
 连接不上服务器	Can’t reach the server
 连接不上服务器，没有拨出	Can’t reach the server; call not placed
@@ -211,6 +215,8 @@ SIP 未启动	SIP not started
 已复制	Copied
 删除记录	Delete record
 请先结束通话	End the call first
+回到会议	Back to the meeting
+再开一次会议	Start this meeting again
 播放完整通话录音	Play full call recording
 导出完整通话录音	Export full call recording
 只听我方声音	My side only
@@ -417,6 +423,61 @@ SIP 账户	SIP account
 系统密钥库不可用：	System keystore unavailable: 
 加密内容格式无效	Invalid encrypted-content format
 无法保存文件	Can’t save the file
+会议 1202、1203	
+多方会议	Conference
+正在呼叫	Calling
+响铃中	Ringing
+已加入	Joined
+已离开	Left
+被移出	Removed
+忙线	Busy
+拒绝	Decline
+无人接听	No answer
+不在线	Offline
+无法加入	Couldn’t join
+通讯录里没有分机号码，请直接输入	No extensions in your contacts—type the numbers
+也可以直接输入分机号，多个用逗号隔开	You can also type extensions, separated by commas
+最多还能邀请 %d 人	Up to %d more can be invited
+例如 1203, 1204	e.g. 1203, 1204
+只能邀请分机	Only extensions can be invited
+请至少选择一个分机	Choose at least one extension
+发起多方会议	Start a conference
+会议方式	Conference type
+语音会议	Voice conference
+视频会议	Video conference
+加人	Add people
+外线通话不能转为会议	Calls with outside numbers can’t become a conference
+会议人数已满	The conference is full
+邀请分机加入会议	Invite extensions to the conference
+转为多方会议？	Turn this into a conference?
+会先结束当前通话，约 1 秒后重新呼叫对方和新成员进入会议。	The current call ends first; about a second later the other party and the new people are called into the conference.
+转为会议	Make it a conference
+我	me
+主持人	host
+已静音	Muted
+视频	Video
+会议成员	Conference members
+会议室	Meeting room
+结束会议	End conference
+结束整场会议？	End the whole conference?
+所有人都会被挂断。	Everyone will be hung up.
+取消静音	Unmute
+静音自己	Mute myself
+静音	Mute
+移出会议	Remove from conference
+再次呼叫	Call again
+该成员暂时无法操作	Nothing to do for this member right now
+只有主持人可以操作	Only the host can do this
+去更新	Update
+版本太低，请更新后再试	This version is too old. Please update and try again
+最低版本：	Minimum version: 
+当前版本：	Current version: 
+账号和密码已保留，更新后会自动重新登录。紧急电话仍可用手机卡拨打。	Your account and password are kept; you’ll be signed in again after updating. Emergency calls still work through your SIM.
+需要更新	Update required
+稍后	Later
+重试	Retry
+没有可用的浏览器：	No browser available: 
+检查更新	Check for updates
 通话保持	On hold
 ，点击返回电话	, tap to return to the call
 未接通	Not connected
@@ -564,17 +625,17 @@ AMR · 最小，约 0.1 MB/分钟	AMR · smallest, ~0.1 MB/min
 录音分块无效	Invalid recording chunk
 录音已损坏	Recording is damaged
 来电，向右滑接听，向左滑拒接	Incoming call: swipe right to answer, left to reject
-静音	Mute
 拨号键	Keypad
 免提	Speaker
 开始录音，请告知对方	Start recording—tell the other party
 录音已停止	Recording stopped
 收起	Minimize
 收起通话界面，通话继续	Minimize the call screen; the call continues
-视频	Video
 切换到视频通话（仅分机互打）	Switch to a video call (extension-to-extension only)
+邀请分机加入，转为多方会议	Invite extensions, making this a conference
+成员	Members
+查看会议成员	View conference members
 收起键盘	Hide keypad
-拒绝	Decline
 接听	Answer
 翻转	Flip
 切语音	Voice only
@@ -589,13 +650,16 @@ AMR · 最小，约 0.1 MB/分钟	AMR · smallest, ~0.1 MB/min
 摄像头已关闭，点击开启	Camera off—tap to turn on
 摄像头已关闭	Camera off
 对方隐藏了号码	The caller hid their number
+邀请您参加会议	invites you to a conference
+人在会议中	in the meeting
+视频会议邀请	Video conference invitation
+会议邀请	Conference invitation
 视频来电	Video call
 通话保持 · 	On hold · 
  · ● 录音中	 · ● recording
 已接通	Connected
 当前通话不支持视频（需分机互打）	This call doesn’t support video (extension-to-extension only)
 正在请求开启视频…	Requesting video…
-已静音	Muted
 已静音，点击取消	Muted—tap to unmute
 录音中	Recording
 正在录音，点击停止	Recording—tap to stop
@@ -618,7 +682,6 @@ SIP 引擎未启动	SIP engine not started
 正在拨号	Dialing
 对方正忙	Busy
 对方已拒接	Call declined
-无人接听	No answer
 暂时无法接通	Unreachable
 号码不存在	Number not found
 没有拨打权限	No call permission
@@ -850,9 +913,7 @@ Linefacet 经典提示	Linefacet classic alert
 正在检查更新…	Checking for updates…
 安装新版本	Install update
 正在下载 	Downloading 
-检查更新	Check for updates
 发现新版本 	New version available 
-当前版本：	Current version: 
 \n安装包大小：	\nPackage size: 
 \n\n更新内容：\n	\n\nWhat’s new:\n
 未填写	Not set
@@ -870,7 +931,6 @@ Linefacet 经典提示	Linefacet classic alert
 \n正在使用 	\nUsing 
  个下载源	 download sources
 更新未完成	Update incomplete
-重试	Retry
 允许安装更新	Allow installing updates
 新版本已下载。请在接下来的系统页面打开“允许来自此来源的应用”，返回后会自动开始安装。	The new version is downloaded. On the next system screen, enable “Allow apps from this source,” then return and the install starts automatically.
 去设置	Open settings
@@ -1053,7 +1113,6 @@ x86（32 位）	x86 (32-bit)
 导出	Export
 查看	View
 本软件由戴戴的Linux强力驱动\n版权和最终解释权归戴戴的Linux所有\n	This software is powered by Daidai’s Linux.\nCopyright and final interpretation rights belong to Daidai’s Linux.\n
-没有可用的浏览器：	No browser available: 
 二维码	QR code
 已用 	Used 
  / 共 	 / 
@@ -1066,37 +1125,48 @@ x86（32 位）	x86 (32-bit)
 服务器或线路暂时不可用	The server or line is temporarily unavailable
 本端挂断	You hung up
 INVITE 失败：488	
+INVITE 失败：403	
 正在注册	Registering
 网络已变化，正在重新连接	Network changed; reconnecting
-网络已变化，重新注册	
+网络已变化，重新注册	Network changed; registering again
 没有可用的 RTP/RTCP 端口对	
 呼出	Outgoing
+已转为会议	Turned into a conference
+正在结束会议…	Ending the conference…
 呼入	Incoming
 已拦截	Blocked
 REGISTER 成功	
-请先注册并结束当前呼叫	
+服务器要求最低版本 	
+，本机 	
+；已停止自动登录	
+请先注册并结束当前呼叫	Register and end the current call first
 接通后才能录音	
 录音已开始	
 已接通 · 	
 视频通话已建立	
-被叫号码或 SIP URI 格式错误	
 没有待接来电	No incoming call to answer
-呼叫失败：	
+呼叫失败：	Call failed: 
 （结束信令未确认）	
 已拒接	Rejected
 通话按键 · SIP 	
 当前无法开启视频：没有已接通的通话	
 视频端口分配失败	Couldn’t allocate a video port
 已切回语音	Switched back to voice
+请至少选择一个其他分机	Choose at least one other extension
+正在邀请…	Inviting…
+接通后才能加人	You can add people once the call is connected
+当前不在会议中	Not in a conference
+会议操作 	
 当前无通话	No call in progress
 上次程序异常退出（状态待核对）	The app crashed last time (status to be confirmed)
 [文件] 	[File] 
 已注册 · 	
 连接失败，正在自动重试	Connection failed; retrying automatically
-暂时连不上服务器，正在自动重试	
+暂时连不上服务器，正在自动重试	Can’t reach the server right now; retrying automatically
 注册失败	Registration failed
 服务端不支持通话中更新位置（SIP 	
-呼叫已取消	
+被叫号码或 SIP URI 格式错误	Invalid number or SIP URI
+呼叫已取消	Call canceled
 服务器要求使用 UDP 通话（SIP 488）	
 （远端状态待核对）	
 呼叫已结束	Call ended
@@ -1106,12 +1176,15 @@ REGISTER 成功
 视频已开启	Video on
 对方未接受视频	The other party declined video
 开启视频失败	Couldn’t start video
+会议最多 	Conferences allow at most 
+ 人（含自己）	
 通话已恢复	Call resumed
 远端结束或 ACK 超时	
 对方开启了视频	The other party turned on video
 （状态待核对）	
 状态 	
 注册失败，将自动重试：	
+未上报	
 通话中位置未送达：	
 服务器没有回应，正在重新确认	The server didn’t respond; re-checking
 断开连接，远端状态待核对	
@@ -1121,6 +1194,7 @@ REGISTER 成功
 短信发送失败：	
 开启视频失败：	
 切回语音失败：	
+转为会议时挂断未确认：	
 自动重新注册成功	Re-registered automatically
 连接不上服务器，正在自动重试	Can’t reach the server; retrying automatically
 媒体：	
@@ -1232,8 +1306,14 @@ REGISTER 成功
 通话不存在	
 人工核对	
 未知运营商	
-号码格式不正确	
+号码格式不正确	Invalid number format
 计费参数无效	
+您没有加入这场会议的权限	You don’t have permission to join this conference
+您不在会议中	You’re not in the conference
+会议已结束	The conference has ended
+请先结束当前通话	Please end the current call first
+会议操作格式不正确	Invalid conference request
+媒体设置不能加入会议	The media settings can’t join the conference
 回声消除支持8/16 kHz，尾长64或128ms	
 回声消除器已关闭	
 回声消除音频帧长度不匹配	
@@ -1241,7 +1321,7 @@ REGISTER 成功
 分段计费支持0至366天通话	
 分段计费时刻无效	
 线路默认费率	
-已结束	
+已结束	Ended
 计费时长或单位无效	
 请选择线路	
 金额超出范围	
@@ -1255,7 +1335,7 @@ SIP 呼叫目标无效
 通话方向无效	
 拨号中	
 振铃中	
-通话已结束	
+通话已结束	Call ended
 账户名称已存在	
 预留账户冲突	
 存在未结算通话，请先处理	
@@ -1307,6 +1387,8 @@ SIP 传输协议无效
 请先预留实际媒体端口并完成 NAT 地址发现	
  等待响应超时，远端状态未确认	
 Expires 范围无效	
+会议编号无效	Invalid conference id
+会议操作失败（SIP 	Conference request failed (SIP 
 已有 SIP 呼叫事务	
 SIP 被叫格式无效	
 已有 SIP 通话或待接来电	
@@ -1350,7 +1432,6 @@ SRTP 必须使用 TLS 信令
 SIP REGISTER 失败：	
 SIP Digest 注册失败：	
 无法确定本机 SIP 媒体地址	
-SIP INVITE 失败：	
 SIP 应答媒体数量或顺序与邀约不一致	
 ICE restart 暂不支持同时轮换 SRTP 密钥	
 ICE restart 未能确认，媒体已关闭，请结束通话	
@@ -1365,6 +1446,7 @@ SIP BYE 失败：
 通话媒体已停止或正在桥接	
 通话媒体尚未启动	
 无效 SDP 音频行或负载编号	
+SIP INVITE 失败：	
 SRTP 对端密钥重复	
 SIP 视频应答顺序异常	
 对端视频编码或加密模式不受支持	

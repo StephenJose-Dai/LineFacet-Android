@@ -259,6 +259,8 @@ class SipClient:
         self.local_host = "0.0.0.0"; self.local_port = 0; self.cseq = 1
         self.communication_archive=None;self.message_finals={};self.last_invite_id=None
         self.file_service='';self.file_msg_seen=[]  # X-LineFacet-Files header (V26.12.273000+) and dedup of file-message ids
+        # Server-mixed conferences (V26.12.300600+): None = not offered; roster = latest member list (full list each time).
+        self.conference_caps=None;self.conference_roster=None;self.conference_seq=0
 
     def media_address(self,local_host,local_port):
         if (self.ice_enabled or self.turn_host or self.stun_host) and not self.discovered_media:raise ValueError("请先预留实际媒体端口并完成 NAT 地址发现")
@@ -436,6 +438,7 @@ class SipClient:
         start, headers, _, status = self._request("REGISTER", self.expires)
         if status == 200:
             return self._registered_result(status,headers)
+        self._check_upgrade(status,headers)
         if status not in (401, 407): raise RuntimeError(f"SIP REGISTER 失败：{status} {start}")
         header = "www-authenticate" if status == 401 else "proxy-authenticate"
         challenge = parse_digest_challenge(headers.get(header, ""))
@@ -443,8 +446,18 @@ class SipClient:
         self.proxy_auth = status == 407
         try: start, headers, _, status = self._request("REGISTER", self.expires, auth)
         finally: self.proxy_auth = False
+        self._check_upgrade(status,headers)
         if status != 200: raise RuntimeError(f"SIP Digest 注册失败：{status} {start}")
         return self._registered_result(status,headers)
+
+    def _check_upgrade(self,status,headers):
+        """403 + X-LineFacet-Upgrade: this version is below the server's minimum. Not a password problem."""
+        if status!=403:return
+        from .conference import parse_upgrade, UpgradeRequired
+        info=parse_upgrade(headers.get('x-linefacet-upgrade',''))
+        if info:
+            self.registered=False;self.registration_wanted=False   # stop automatic re-login until the user retries
+            raise UpgradeRequired(info)
 
     def send_message(self,target,text):
         """SIP MESSAGE, not a guarantee of mobile SMS delivery."""
@@ -474,6 +487,36 @@ class SipClient:
         except Exception:
             if archive:archive.finish(aid,'transaction_error',False)
             raise
+
+    def _conference_from(self,header):
+        from .conference import parse_header
+        conf=parse_header(header);early=getattr(self,'_early_roster',None);self._early_roster=None
+        if conf:
+            if early and early['id']==conf['id']:conf.update(early)
+            self.conference_roster=dict(conf);self.conference_seq+=1
+        return conf
+
+    def conference_action(self,conference_id,payload):
+        """Conference control (invite/mute/remove/end) as MESSAGE to sip:<id>@server, authenticated like SMS.
+        Allowed during the call. Returns (status, user-facing failure text or '')."""
+        from .sip_server import Message
+        from .conference import ROSTER_TYPE, failure
+        import json as _json
+        if not self.registered:raise RuntimeError('SIP not registered')
+        if not re.fullmatch(r'[A-Za-z0-9._-]{1,64}',str(conference_id or '')):raise ValueError('会议编号无效')
+        target=f'sip:{conference_id}@{self.domain}';body=_json.dumps(payload,ensure_ascii=False).encode('utf-8')
+        cid=secrets.token_hex(16);tag=secrets.token_hex(8);auth_name=auth=None
+        for seq in (1,2):
+            hs=[('via',f'SIP/2.0/{self.transport} {hostport(self.local_host,self.local_port)};branch=z9hG4bK{secrets.token_hex(10)};rport'),('max-forwards','70'),('from',f'<sip:{self.username}@{self.domain}>;tag={tag}'),('to',f'<{target}>'),('call-id',cid),('cseq',f'{seq} MESSAGE'),('content-type',ROSTER_TYPE)]
+            if seq==2:hs.append((auth_name,auth))
+            start,h,_,status=self._transaction(Message(f'MESSAGE {target} SIP/2.0',hs,body).wire(),time.monotonic()+self.timeout)[:4]
+            if seq==1 and status in (401,407):
+                auth_name='proxy-authorization' if status==407 else 'authorization'
+                challenge=parse_digest_challenge(h.get('proxy-authenticate' if status==407 else 'www-authenticate',''))
+                auth=digest_authorization(self.username,self.password,'MESSAGE',target,challenge);continue
+            reason=start.split(' ',2)[2] if start.count(' ')>=2 else ''
+            return status,('' if 200<=status<300 else failure(status,reason) or f'会议操作失败（SIP {status}）')
+        return status,f'会议操作失败（SIP {status}）'
 
     def send_file(self,target,file_id,meta=None):
         """Send a file message (SIP MESSAGE, Content-Type application/vnd.linefacet.file+json, body {"id":..}).
@@ -527,6 +570,8 @@ class SipClient:
         self._seen_as(headers)
         # File-SMS service advertised by the server (e.g. "http;port=8769;max=104857600"); empty = disabled.
         self.file_service=headers.get('x-linefacet-files','').strip()
+        from .conference import parse_caps
+        self.conference_caps=parse_caps(headers.get('x-linefacet-conference'))
         expires=self.expires
         try:expires=max(0,min(expires,int(headers.get('expires',expires))))
         except (ValueError,TypeError):pass
@@ -541,16 +586,16 @@ class SipClient:
         # H.264 video may be server-relayed and may use SRTP (matching audio); only ICE/STUN/TURN video is unsupported.
         return self._signal_family()==socket.AF_INET and not (self.ice_enabled or self.stun_host or self.turn_host)
 
-    def invite(self, target, local_rtp_port, timeout=30, *, video_port=None, provisional_callback=None, call_id_callback=None):
+    def invite(self, target, local_rtp_port, timeout=30, *, video_port=None, provisional_callback=None, call_id_callback=None, conference=False):
         if self.dialing:raise RuntimeError('已有 SIP 呼叫事务')
         self.cancel_requested.clear();self.dialing=True
-        try:return self._invite(target,local_rtp_port,timeout,video_port=video_port,provisional_callback=provisional_callback,call_id_callback=call_id_callback)
+        try:return self._invite(target,local_rtp_port,timeout,video_port=video_port,provisional_callback=provisional_callback,call_id_callback=call_id_callback,conference=conference)
         except OSError:
             if self.transport!='UDP':self.close()
             raise
         finally:self.dialing=False
 
-    def _invite(self, target, local_rtp_port, timeout=30, *, video_port=None, provisional_callback=None, call_id_callback=None):
+    def _invite(self, target, local_rtp_port, timeout=30, *, video_port=None, provisional_callback=None, call_id_callback=None, conference=False):
         """Place an authenticated UDP SIP INVITE with a PCMU SDP offer.
 
         Returns dialog metadata after a 200 response and ACK. Provisional
@@ -600,6 +645,7 @@ class SipClient:
             if re.fullmatch(r'geo:[-0-9.,]{3,40}(;u=[0-9]{1,6})?',self.place):headers.append(f'Geolocation: <{self.place}>') # RFC 6442
             brief=self.location.split(';addr=')[0] # without the address the call still fits into one packet
             if re.fullmatch(r'[A-Za-z0-9=;%:._~-]{1,200}',brief):headers.append(f'X-LineFacet-Location: {brief}')
+            if conference:headers.append('X-LineFacet-Conference: 1')   # ask for the member list
             if auth_header: headers.append(auth_header)
             packet=('\r\n'.join(headers)+'\r\n\r\n'+sdp).encode()
             start,rh,body,status,peer=self._transaction(packet,deadline,invite=True,**({"provisional_callback":provisional_callback} if provisional_callback is not None else {}))
@@ -619,7 +665,10 @@ class SipClient:
                 cseq+=1;branch='z9hG4bK'+secrets.token_hex(10)
                 continue
             break
-        if status!=200: raise RuntimeError(f'SIP INVITE 失败：{status} {start}')
+        if status!=200:
+            from .conference import failure
+            why=failure(status,start.split(' ',2)[2] if start.count(' ')>=2 else '',rh.get('warning','')) if conference or 'conference' in start.lower() else ''
+            raise RuntimeError(f'SIP INVITE 失败：{status} {start}'+(f'｜{why}' if why else ''))
         to_header=rh.get('to','')
         m=re.search(r';tag=([^;>]+)',to_header); remote_tag=m.group(1) if m else ''
         contact=rh.get('contact','').strip()
@@ -631,7 +680,7 @@ class SipClient:
              f'CSeq: {cseq} ACK\r\nContent-Length: 0\r\n\r\n').encode()
         s.sendto(ack,(self.server,self.port))
         self.dialog={'call_id':call_id,'local_tag':local_tag,'remote_tag':remote_tag,'from':from_header,
-            'to':to_header,'target':remote_target,'cseq':cseq,'local_ip':local_ip,'media':None,'state':'confirmed','peer':peer,'ack_packet':ack,'invite_packet':packet,'rtp_port':int(local_rtp_port),'advertised_media_ip':media_ip,'advertised_media_port':media_port,'advertised_rtcp_port':self.discovered_rtcp_port,'advertised_rtcp_host':self.discovered_rtcp_host,'sdp_template':sdp,'video':None,'sdp_origin':origin,'sdp_version':1,'local_held':False,'media_direction':'sendrecv','remote_seq':-1,'hold_acks':{}}
+            'to':to_header,'target':remote_target,'cseq':cseq,'local_ip':local_ip,'media':None,'conference':self._conference_from(rh.get('x-linefacet-conference','')),'state':'confirmed','peer':peer,'ack_packet':ack,'invite_packet':packet,'rtp_port':int(local_rtp_port),'advertised_media_ip':media_ip,'advertised_media_port':media_port,'advertised_rtcp_port':self.discovered_rtcp_port,'advertised_rtcp_host':self.discovered_rtcp_host,'sdp_template':sdp,'video':None,'sdp_origin':origin,'sdp_version':1,'local_held':False,'media_direction':'sendrecv','remote_seq':-1,'hold_acks':{}}
         if provisional_callback is not None:provisional_callback(status,rh,body,peer)
         if self.cancel_requested.is_set():
             # A 2xx racing with CANCEL still establishes a dialog: ACK then BYE.
@@ -717,6 +766,18 @@ class SipClient:
                 self.sock.sendto(self.message_finals[key][1],peer);return None
             if len(self.message_finals)>=1024:
                 self._incoming_response(req,peer,503,'Service Unavailable','');return None
+            from .conference import ROSTER_TYPE, parse_roster
+            if (req.get('content-type') or '').split(';')[0].strip().lower()==ROSTER_TYPE:
+                packet=self._incoming_response(req,peer,200,'OK','');self.message_finals[key]=(now+64,packet)
+                try:roster=parse_roster(req.body)
+                except (ValueError,UnicodeError):return None
+                d=getattr(self,'dialog',None);conf=d.get('conference') if d else (p.get('conference') if p else None)
+                # Only for the conference this phone is in (a stale list after leaving is dropped).
+                if conf and conf.get('id')==roster['id']:
+                    conf.update(roster);self.conference_roster=roster;self.conference_seq+=1
+                elif self.dialing:
+                    self._early_roster=roster   # arrived before our 200/ACK was processed; applied by _conference_from
+                return {'event':'conference','roster':roster}
             archive=self.communication_archive
             if archive is None:
                 self._incoming_response(req,peer,501,'Not Implemented','');return None
@@ -776,8 +837,9 @@ class SipClient:
                 self._incoming_response(req,peer,488,'Not Acceptable Here',secrets.token_hex(8));return None
             local_tag=secrets.token_hex(8)
             ringing=self._incoming_response(req,peer,180,'Ringing',local_tag)
-            self.pending_incoming={'key':key,'request':req,'peer':peer,'tag':local_tag,'caller':caller,'contact':contact,'media':media,'video':offered_video,'ringing':ringing,'deadline':time.monotonic()+45}
-            return {'event':'incoming','caller':caller,'video':offered_video,'media':{k:v for k,v in media.items() if k not in ('remote_key','local_key')}}
+            conf=self._conference_from(req.get('x-linefacet-conference'))
+            self.pending_incoming={'key':key,'request':req,'peer':peer,'tag':local_tag,'caller':caller,'contact':contact,'media':media,'video':offered_video,'ringing':ringing,'deadline':time.monotonic()+45,'conference':conf}
+            return {'event':'incoming','caller':caller,'video':offered_video,'conference':conf,'media':{k:v for k,v in media.items() if k not in ('remote_key','local_key')}}
         if method=='CANCEL':
             if p and key==p['key']:
                 self._incoming_response(req,peer,200,'OK',p['tag']);self._finish_invite(487,'Request Terminated')
@@ -1112,8 +1174,8 @@ class SipClient:
         template=req.body.decode('utf-8')
         if self.ice_enabled:sdp+=self.ice_agent.attributes()
         sdp=answer_layout(sdp,template,video).encode()
-        packet=self._finish_invite(200,'OK',sdp)
-        self.dialog={'call_id':req.get('call-id'),'local_tag':p['tag'],'remote_tag':tag(req.get('from')),'from':req.get('to')+';tag='+p['tag'],'to':req.get('from'),'target':p['contact'],'cseq':0,'local_ip':local_ip,'media':p['media'],'state':'confirmed','peer':p['peer'],'incoming':True,'await_ack':True,'invite_seq':int(req.get('cseq').split()[0]),'ack_deadline':time.monotonic()+32,'next_200':time.monotonic()+.5,'interval':.5,'answer_packet':packet,'rtp_port':int(local_rtp_port),'advertised_media_ip':media_ip,'advertised_media_port':media_port,'advertised_rtcp_port':self.discovered_rtcp_port,'advertised_rtcp_host':self.discovered_rtcp_host,'sdp_template':template,'video':p.get('video') if video else None,'video_local_key':video_key,'sdp_origin':origin,'sdp_version':1,'local_held':False,'media_direction':'sendrecv','remote_seq':int(req.get('cseq').split()[0]),'hold_acks':{}}
+        packet=self._finish_invite(200,'OK',sdp,[('x-linefacet-conference','1')] if p.get('conference') else ())
+        self.dialog={'conference':p.get('conference'),'call_id':req.get('call-id'),'local_tag':p['tag'],'remote_tag':tag(req.get('from')),'from':req.get('to')+';tag='+p['tag'],'to':req.get('from'),'target':p['contact'],'cseq':0,'local_ip':local_ip,'media':p['media'],'state':'confirmed','peer':p['peer'],'incoming':True,'await_ack':True,'invite_seq':int(req.get('cseq').split()[0]),'ack_deadline':time.monotonic()+32,'next_200':time.monotonic()+.5,'interval':.5,'answer_packet':packet,'rtp_port':int(local_rtp_port),'advertised_media_ip':media_ip,'advertised_media_port':media_port,'advertised_rtcp_port':self.discovered_rtcp_port,'advertised_rtcp_host':self.discovered_rtcp_host,'sdp_template':template,'video':p.get('video') if video else None,'video_local_key':video_key,'sdp_origin':origin,'sdp_version':1,'local_held':False,'media_direction':'sendrecv','remote_seq':int(req.get('cseq').split()[0]),'hold_acks':{}}
         if self.ice_enabled:self.ice_agent.wait_ready()
         return dict(self.dialog)
 
@@ -1220,7 +1282,10 @@ class SipClient:
             result=self.register(self.expires)
             if not result['registered']:raise RuntimeError('注册已失效')
             return result
-        except Exception:
+        except Exception as e:
+            from .conference import UpgradeRequired
+            if isinstance(e,UpgradeRequired):
+                self.close();self.registration_wanted=False;raise   # no automatic retry until the user acts
             self.close();self.registration_wanted=True
             self.retry_at=time.monotonic()+self.retry_delay
             self.retry_delay=min(15,self.retry_delay*2)

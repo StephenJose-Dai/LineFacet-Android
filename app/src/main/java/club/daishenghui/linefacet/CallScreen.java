@@ -4,7 +4,9 @@ import org.json.JSONObject;import java.util.*;
 
 /** Full-screen view for a ringing, outgoing or connected call. Shows state only; actions go to the host. */
 final class CallScreen extends LinearLayout {
-    interface Host {void command(String name,Object... args);boolean toggleSpeaker();void key(String key);void minimize();}
+    interface Host {void command(String name,Object... args);boolean toggleSpeaker();void key(String key);void minimize();
+        /** Server-mixed conference: members=true opens the member list, false asks whom to add. */
+        void conference(boolean members);}
     private static final int ACTIVE=0xffffffff,IDLE=0x40ffffff,DARK=0xff2b2163,SOFT=0xffcfc9f5,GREEN=0xff19b967,RED=0xffe5484d;
     /** Kept across rotation; cleared when a new call starts. */
     private static boolean keypad;private static final StringBuilder sent=new StringBuilder();
@@ -77,6 +79,8 @@ final class CallScreen extends LinearLayout {
     private final FrameLayout videoLayer;private final SurfaceView remoteSurface;private final TextureView localTexture;private final TextView videoName,videoHint,vdigits;private final Round videoMute,videoSpeaker,videoRecord,videoFlip,videoPad,videoDowngrade,videoCamera,videoHangup;private final LinearLayout videoKeys;
     /** The “视频” button in the audio layout: upgrades an ongoing voice call to video (re-INVITE). */
     private final Round toVideo;
+    /** Conference (server-mixed, extensions only): add people / member list, in both layouts. */
+    private final Round addPeople,people,videoAdd,videoPeople;private boolean conferencing;
     private H264Encoder encoder;private H264Decoder decoder;
     private boolean videoOn,videoOffered,videoFront=true,videoWanted,surfReady,texReady,videoKeypad,videoAllowed,cameraOff;
     private boolean muted,recording,held;private int barHeight;
@@ -101,7 +105,9 @@ final class CallScreen extends LinearLayout {
         hold=new Round("保持",R.drawable.ic_call_hold,IDLE,size,()->host.command("hold"));
         hide=new Round("收起",R.drawable.ic_call_minimize,IDLE,size,host::minimize);hide.icon.setContentDescription("收起通话界面，通话继续");
         toVideo=new Round("视频",R.drawable.ic_call_video,IDLE,size,this::askAddVideo);toVideo.icon.setContentDescription("切换到视频通话（仅分机互打）");
-        grid=table(new Round[][]{{mute,pad,speaker},{record,hold,hide},{toVideo}});
+        addPeople=new Round("加人",R.drawable.ic_call_add_person,IDLE,size,()->host.conference(false));addPeople.icon.setContentDescription("邀请分机加入，转为多方会议");
+        people=new Round("成员",R.drawable.ic_call_people,IDLE,size,()->host.conference(true));people.icon.setContentDescription("查看会议成员");
+        grid=table(new Round[][]{{mute,pad,speaker},{record,hold,hide},{toVideo,addPeople,people}});
         keys=new LinearLayout(c);keys.setOrientation(VERTICAL);
         LinearLayout top=new LinearLayout(c);top.setGravity(Gravity.CENTER_VERTICAL);digits=text("",22,Color.WHITE,true);digits.setSingleLine();digits.setEllipsize(android.text.TextUtils.TruncateAt.START);digits.setGravity(Gravity.CENTER);digits.setPadding(dp(8),0,dp(8),0);top.addView(digits,new LayoutParams(0,-1,1));
         TextView close=text("收起键盘",14,Color.WHITE,true);close.setGravity(Gravity.CENTER);close.setPadding(dp(14),0,dp(14),0);close.setBackground(pill(IDLE));close.setClickable(true);close.setFocusable(true);close.setOnClickListener(v->showKeys(false));top.addView(close,new LayoutParams(-2,-1));keys.addView(top,new LayoutParams(-1,dp(40)));
@@ -151,6 +157,8 @@ final class CallScreen extends LinearLayout {
         videoDowngrade=new Round("切语音",R.drawable.ic_call_video,IDLE,vmain,()->{host.command("drop_video");callToast("正在切回语音…");});videoDowngrade.icon.setContentDescription("关闭视频，切回语音通话");
         videoCamera=new Round("关摄像头",R.drawable.ic_call_video,IDLE,vmain,this::toggleCamera);videoCamera.icon.setContentDescription("关闭本机摄像头，仍可看到对方");
         videoHangup=new Round("挂断",R.drawable.ic_call_hangup,RED,low?56:64,()->host.command("hangup"));
+        videoAdd=new Round("加人",R.drawable.ic_call_add_person,IDLE,vmain,()->host.conference(false));videoAdd.icon.setContentDescription("邀请分机加入，转为多方会议");
+        videoPeople=new Round("成员",R.drawable.ic_call_people,IDLE,vmain,()->host.conference(true));videoPeople.icon.setContentDescription("查看会议成员");
         // A DTMF keypad over the video, hidden until 拨号键 is tapped (e.g. navigating an IVR during a video call).
         videoKeys=new LinearLayout(c);videoKeys.setOrientation(VERTICAL);videoKeys.setBackgroundColor(0xcc000000);videoKeys.setVisibility(GONE);
         LinearLayout vtop=new LinearLayout(c);vtop.setGravity(Gravity.CENTER_VERTICAL);vdigits=text("",22,Color.WHITE,true);vdigits.setSingleLine();vdigits.setEllipsize(android.text.TextUtils.TruncateAt.START);vdigits.setGravity(Gravity.CENTER);vdigits.setPadding(dp(8),0,dp(8),0);vtop.addView(vdigits,new LayoutParams(0,-1,1));
@@ -159,12 +167,21 @@ final class CallScreen extends LinearLayout {
         for(int r=0;r<4;r++){LinearLayout line=new LinearLayout(c);for(int i=0;i<3;i++){String k=vall[r*3+i];TextView b=text(k,24,Color.WHITE,true);b.setGravity(Gravity.CENTER);b.setBackground(pill(IDLE));b.setClickable(true);b.setFocusable(true);b.setSoundEffectsEnabled(false);b.setOnClickListener(v->{sent.append(k);vdigits.setText(sent);host.key(k);});LayoutParams p=new LayoutParams(0,-1,1);p.setMargins(dp(6),dp(6),dp(6),dp(6));line.addView(b,p);}videoKeys.addView(line,new LayoutParams(-1,0,1));}
         // Two rows of controls so the buttons fit a phone width, with the big hangup below.
         LinearLayout vrow1=new LinearLayout(c);vrow1.setGravity(Gravity.CENTER);for(Round r:new Round[]{videoMute,videoSpeaker,videoRecord,videoPad})vrow1.addView(r.view,marginView(dp(8)));
-        LinearLayout vrow2=new LinearLayout(c);vrow2.setGravity(Gravity.CENTER);for(Round r:new Round[]{videoCamera,videoFlip,videoDowngrade})vrow2.addView(r.view,marginView(dp(8)));
+        LinearLayout vrow2=new LinearLayout(c);vrow2.setGravity(Gravity.CENTER);for(Round r:new Round[]{videoCamera,videoFlip,videoDowngrade,videoAdd,videoPeople})vrow2.addView(r.view,marginView(dp(8)));
         LinearLayout vbar=new LinearLayout(c);vbar.setOrientation(VERTICAL);vbar.setGravity(Gravity.CENTER_HORIZONTAL);vbar.addView(vrow1,new LayoutParams(-2,-2));View vg1=new View(c);vbar.addView(vg1,new LayoutParams(1,dp(10)));vbar.addView(vrow2,new LayoutParams(-2,-2));View vgap=new View(c);vbar.addView(vgap,new LayoutParams(1,dp(14)));vbar.addView(videoHangup.view,new LayoutParams(-2,-2));
         FrameLayout.LayoutParams bp=new FrameLayout.LayoutParams(-1,-2);bp.gravity=Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL;bp.bottomMargin=dp(24);videoLayer.addView(vbar,bp);
         FrameLayout.LayoutParams kp=new FrameLayout.LayoutParams(-1,-1);videoLayer.addView(videoKeys,kp);
         addView(videoLayer,new LayoutParams(-1,-1));
+        videoLayer.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{if(r-l!=or-ol||b-t!=ob-ot)post(this::fitRemote);});
         digits.setText(sent);
+    }
+    /** In a conference the server sends one 16:9 grid (always landscape, everyone incl. ourselves, with numbers):
+     *  show it whole, never cropped, and drop the self-preview (kept alive at alpha 0: it feeds the encoder). */
+    private void fitRemote(){
+        FrameLayout.LayoutParams p=(FrameLayout.LayoutParams)remoteSurface.getLayoutParams();int w=videoLayer.getWidth(),h=videoLayer.getHeight();
+        int pw=-1,ph=-1;if(conferencing&&w>0&&h>0){if(w*9<=h*16){pw=w;ph=w*9/16;}else{ph=h;pw=h*16/9;}}
+        if(p.width!=pw||p.height!=ph||p.gravity!=Gravity.CENTER){p.width=pw;p.height=ph;p.gravity=Gravity.CENTER;remoteSurface.setLayoutParams(p);}
+        localTexture.setAlpha(conferencing?0f:1f);
     }
     private LayoutParams marginView(int m){LayoutParams p=new LayoutParams(-2,-2);p.setMargins(m,0,m,0);return p;}
     /** Flip front/back; the encoder restarts and emits a fresh keyframe, the preview mirrors the front lens. */
@@ -197,15 +214,28 @@ final class CallScreen extends LinearLayout {
         videoOffered=s.optBoolean("video_offered");boolean nowVideo=active&&s.optBoolean("video");
         if(now()-muteTap>1200)muted=s.optBoolean("muted");if(now()-recordTap>1200)recording=s.optBoolean("recording");held=s.optBoolean("held");
         String user=shortNumber(peer);boolean hidden=Numbers.hidden(peer);set(name,contact.isEmpty()?hidden?"未知号码":user:contact);set(number,contact.isEmpty()?hidden?"对方隐藏了号码":Countries.of(user):user);number.setVisibility(number.length()==0?GONE:VISIBLE);
+        JSONObject conf=s.optJSONObject("conference");boolean wasConf=conferencing;conferencing=conf!=null;
+        if(conf!=null){
+            String room=conf.optString("room");String title=room.isEmpty()?Lang.L("多方会议"):Lang.L("会议室")+" "+room;
+            if(ringing){String who=contact.isEmpty()?user:contact;set(name,title);set(number,who+" "+Lang.L("邀请您参加会议"));}
+            else{set(name,title);set(number,Conference.joined(conf)+" "+Lang.L("人在会议中"));}
+            number.setVisibility(VISIBLE);
+        }
+        if(wasConf!=conferencing)post(this::fitRemote);
         int t=s.optInt("timer");String time=t>=3600?String.format(Locale.ROOT,"%d:%02d:%02d",t/3600,t/60%60,t%60):String.format(Locale.ROOT,"%02d:%02d",t/60,t%60);
-        set(status,ringing?(videoOffered?"视频来电":"来电"):active?(held?"通话保持 · ":"")+time+(recording?" · ● 录音中":""):ended.isEmpty()?"呼叫中":ended);
+        set(status,ringing?(conf!=null?(videoOffered?"视频会议邀请":"会议邀请"):videoOffered?"视频来电":"来电"):active?(held?"通话保持 · ":"")+time+(recording?" · ● 录音中":""):ended.isEmpty()?"呼叫中":ended);
         set(note,!place.isEmpty()?place:active&&!detail.startsWith("已接通")?detail:"");
         boolean locked=ringing&&isLocked();panel.setVisibility(ringing?INVISIBLE:VISIBLE);lockRing.setVisibility(locked?VISIBLE:GONE);tapRing.setVisibility(ringing&&!locked?VISIBLE:GONE);ends.setVisibility(ringing?GONE:VISIBLE);mute.enable(ended.isEmpty());record.enable(ended.isEmpty());
         pad.enable(active);hold.enable(active);if(!active)keypad=false;grid.setVisibility(keypad?INVISIBLE:VISIBLE);keys.setVisibility(keypad?VISIBLE:GONE);
         // “视频” upgrade button: only while a voice call is up and the account allows extension video.
-        videoAllowed=s.optBoolean("video_allowed");boolean canUpgrade=active&&videoAllowed&&!nowVideo;View vr=(View)toVideo.view.getParent();if(vr!=null)vr.setVisibility(canUpgrade?VISIBLE:GONE);toVideo.enable(canUpgrade&&ended.isEmpty());
+        videoAllowed=s.optBoolean("video_allowed");boolean canUpgrade=active&&videoAllowed&&!nowVideo;toVideo.view.setVisibility(canUpgrade?VISIBLE:GONE);toVideo.enable(canUpgrade&&ended.isEmpty());
+        // 加人: the server offers conferences and this is an extension call or already a conference. Outside lines: no.
+        boolean offered=s.optJSONObject("conference_caps")!=null,canAdd=active&&offered&&ended.isEmpty()&&(conf!=null||Conference.extension(user));
+        addPeople.view.setVisibility(canAdd?VISIBLE:GONE);people.view.setVisibility(active&&conf!=null?VISIBLE:GONE);
+        videoAdd.view.setVisibility(canAdd?VISIBLE:GONE);videoPeople.view.setVisibility(active&&conf!=null?VISIBLE:GONE);
+        View vr=(View)toVideo.view.getParent();if(vr!=null)vr.setVisibility(canUpgrade||canAdd||conf!=null&&active?VISIBLE:GONE);
         paint();paintSpeaker(speakerOn);
-        setVideo(nowVideo,contact.isEmpty()?user:contact,time);
+        setVideo(nowVideo,conf!=null?name.getText().toString():contact.isEmpty()?user:contact,time);
     }
     /** Switch between the audio layout and the full-screen video layout, starting/stopping the codec. */
     private void setVideo(boolean on,String who,String time){

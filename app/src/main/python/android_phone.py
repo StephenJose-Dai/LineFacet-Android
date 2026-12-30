@@ -65,7 +65,7 @@ class Bridge:
         self.state['incoming_events'] = []
     def submit(self, command, arguments='[]'):
         args = json.loads(arguments)
-        if command not in {'connect','disconnect','dial','answer','hangup','message','messages','dtmf','mute','hold','volume','speaker','record','autorecord','reconnect','check','device','block','report','file','add_video','drop_video','camera'}: raise ValueError('未知操作')
+        if command not in {'connect','disconnect','dial','answer','hangup','message','messages','dtmf','mute','hold','volume','speaker','record','autorecord','reconnect','check','device','block','report','file','add_video','drop_video','camera','conference','rejoin','conference_add','conference_mute','conference_remove','conference_end'}: raise ValueError('未知操作')
         self.phone.submit(command,*args)
     # Called directly, not through the phone thread, so lists also work during a call.
     def records(self,kind):return json.dumps(self.history.every(kind),ensure_ascii=False)
@@ -110,6 +110,12 @@ class Bridge:
         try:self.state['file_service']=self.phone.file_service() or ''
         except Exception:self.state['file_service']=''
         if vs and vs.error:self.state['video_error']=vs.error
+        # Server-mixed conference: what the server offers, the current/ringing conference, and a version refusal.
+        self.state['conference_caps']=client.conference_caps if client and client.registered else None
+        try:conf=self.phone.conference_info()
+        except Exception:conf=None
+        self.state['conference']=json.loads(json.dumps(conf)) if conf else None
+        self.state['upgrade']=self.phone.upgrade
         return json.dumps(self.state,ensure_ascii=False,default=str)
     def shutdown(self):
         self.phone.submit('shutdown');self.phone.join(12)

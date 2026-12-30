@@ -18,6 +18,7 @@ from vault import RecordingWriter, recover
 from app.sip import SipClient, RtpMediaSession, CallCancelled, HoldUncertain
 from app.sip_early_playback import EarlyPlayback
 from app.video_h264 import VideoSession
+from app.conference import UpgradeRequired, extensions, target as conference_target, action as conference_body
 
 
 def now(): return dt.datetime.now().astimezone().isoformat(timespec='seconds')
@@ -213,7 +214,7 @@ class Recording:
 CALL_FAILURES={401:'分机认证失败',403:'服务器不允许这次呼叫',404:'号码不存在',407:'分机认证失败',408:'对方无应答',480:'对方未注册、不在线或暂时无法接听',484:'号码不完整',486:'对方正忙',488:'服务器不接受这次通话的语音设置',503:'服务器或线路暂时不可用',600:'对方正忙',603:'对方已拒接',604:'号码不存在'}
 def needs_udp(e,transport):
     """The server connects calls to mobile lines only for phones signed in over UDP."""
-    return transport!='UDP' and 'INVITE 失败：488' in str(e)
+    return transport!='UDP' and 'INVITE 失败：488' in str(e) and '｜' not in str(e)
 def outcome(e,rang):
     """Which announcement the caller hears (say_*.nlrec). rang: the other side was already ringing."""
     if isinstance(e,TimeoutError):return 'noanswer' if rang else 'line'
@@ -221,8 +222,13 @@ def outcome(e,rang):
     if code in (408,480,487):return 'noanswer' if rang else 'offline'
     return {486:'busy',600:'busy',603:'declined',404:'invalid',410:'invalid',484:'invalid',604:'invalid',403:'denied'}.get(code,'line')
 def call_failure(e):
-    m=re.search(r'INVITE 失败：(\d{3})',str(e));why=CALL_FAILURES.get(int(m[1])) if m else None
-    return f'{why}（SIP {m[1]}）' if why else str(e)
+    m=re.search(r'INVITE 失败：(\d{3})',str(e))
+    special=re.search(r'｜(.+)$',str(e))   # conference failures carry their own text (Extensions Only, Conference Full…)
+    why=special[1].strip() if special else (CALL_FAILURES.get(int(m[1])) if m else None)
+    return f'{why}（SIP {m[1]}）' if why and m else (why or str(e))
+def register_first(e):
+    """403 Register First: the server took this phone offline (e.g. the minimum version was raised)."""
+    return 'INVITE 失败：403' in str(e) and 'register first' in str(e).lower()
 
 PROBE_EVERY=10      # seconds between checks that the server is still there
 PROBE_WAIT=3        # unanswered for this long: the registration has to be proven again
@@ -231,7 +237,7 @@ REGISTER_EVERY=45   # also notices a server that restarted quickly and forgot th
 
 class Phone(threading.Thread):
     def __init__(self,history,events,backend=None):
-        super().__init__(daemon=True);self.history=history;self.events=events;self.backend=backend;self.commands=queue.Queue();self.client=None;self.media=None;self.state='offline';self.call=None;self.recording=None;self.started_at=None;self.config={};self.stop_requested=threading.Event();self.cancel_requested=threading.Event();self.action_lock=threading.Lock();self.last_quality=0;self.last_media_error=None;self.want_mute=False;self.want_record=None;self.network_changed=False;self.last_keepalive=0;self.probing=True;self.unanswered=False;self.location_refused=None;self.early=None;self.ringing_at=None;self.rules={};history.refuse_text=lambda sender,body:blocking.text(self.rules,sender,body);history.warn=lambda s:self.log(s,'error');self.video=None;self.videolink=None;self.incoming_video=False;self.camera_ok=False;self.video_live=False;self.reset_probe()
+        super().__init__(daemon=True);self.history=history;self.events=events;self.backend=backend;self.commands=queue.Queue();self.client=None;self.media=None;self.state='offline';self.call=None;self.recording=None;self.started_at=None;self.config={};self.stop_requested=threading.Event();self.cancel_requested=threading.Event();self.action_lock=threading.Lock();self.last_quality=0;self.last_media_error=None;self.want_mute=False;self.want_record=None;self.network_changed=False;self.last_keepalive=0;self.probing=True;self.unanswered=False;self.location_refused=None;self.early=None;self.ringing_at=None;self.rules={};history.refuse_text=lambda sender,body:blocking.text(self.rules,sender,body);history.warn=lambda s:self.log(s,'error');self.video=None;self.videolink=None;self.incoming_video=False;self.camera_ok=False;self.video_live=False;self.upgrade=None;self.call_target='';self.current_conference=None;self.reset_probe()
     def emit(self,kind,*args): self.events.put((kind,args))
     def log(self,s,level='info'):self.emit('log',level,str(s))
     def trace(self,arrow,data):
@@ -281,7 +287,9 @@ class Phone(threading.Thread):
             self.client=SipClient(cfg['host'],cfg['port'],cfg['user'],cfg['password'],domain=cfg['domain'],transport=cfg['transport'],tls_ca=cfg.get('ca') or None,payloads=(0,8),timeout=5,media_advertise_host=cfg.get('media_host',''),media_advertise_port=cfg.get('media_port',0),secure_media=cfg.get('secure',False))
             self.client.communication_archive=self.history;self.client.trace=self.trace;self.client.device=cfg.get('device','');self.client.network=cfg.get('network','');self.client.location=cfg.get('location','')
             self.client.video_port_cb=self._add_video_port   # lets the engine accept a mid-call add-video re-INVITE
-            result=self.client.register(120);self.probing=True;self.unanswered=False;self.reset_probe();self.status('ready',f"已注册 · {cfg['user']} · {cfg['transport']} · SIP {result['status']}");self.log('REGISTER 成功')
+            result=self.client.register(120);self.upgrade=None;self.probing=True;self.unanswered=False;self.reset_probe();self.status('ready',f"已注册 · {cfg['user']} · {cfg['transport']} · SIP {result['status']}");self.log('REGISTER 成功')
+        except UpgradeRequired as e:
+            self.version_too_low(e);return
         except OSError as e:
             # Network not ready or server unreachable (e.g. right after boot): keep trying. A refused account is not retried.
             c=self.client
@@ -292,6 +300,12 @@ class Phone(threading.Thread):
         except Exception:
             if self.client:self.client.close();self.client=None
             self.status('offline','注册失败');raise
+    def version_too_low(self,e):
+        """Below the server's minimum version: show the update prompt, keep the saved account, stop re-login."""
+        self.upgrade=dict(e.info)
+        if self.client:self.client.close();self.client.registration_wanted=False;self.client.registered=False
+        self.status('offline','版本太低，请更新后再试')
+        self.log(f"服务器要求最低版本 {e.info.get('minimum') or '?'}，本机 {e.info.get('current') or '未上报'}；已停止自动登录",'warn')
     def device(self,text):
         """Device details the user agreed to report; empty text stops reporting. Takes effect with an immediate registration."""
         if self.config:self.config['device']=text
@@ -355,7 +369,7 @@ class Phone(threading.Thread):
             except OSError:continue
         raise RuntimeError('没有可用的 RTP/RTCP 端口对')
     def begin_call(self,direction,target,cid=''):
-        self.want_mute=False;self.want_record=None
+        self.want_mute=False;self.want_record=None;self.call_target=target
         self.call=self.history.put('call',direction=direction,target=target,account=self.config['user'],server=self.config['host'],call_id=cid,state='呼叫中',duration=0)
         self.emit('refresh');self.emit('peer',target);self.started_at=None
         if self.config.get('record'):
@@ -431,10 +445,16 @@ class Phone(threading.Thread):
         if self.videolink:
             try:self.videolink.clear()
             except Exception:pass
-    def dial(self,target,place='',video=False):
-        """place: a geo: URI, only for emergency numbers."""
+    def dial(self,target,place='',video=False,conference=False):
+        """place: a geo: URI, only for emergency numbers. conference: target is 1202*1203*… (or a meet-/room number)."""
         self.require_ready();target=target.strip()
-        if not re.fullmatch(r'(?:[A-Za-z0-9_.+*#-]{1,64}|sip:[A-Za-z0-9_.+*#-]{1,64}@[A-Za-z0-9_.:\[\]-]{1,255})',target):raise ValueError('被叫号码或 SIP URI 格式错误')
+        if conference:
+            if not re.fullmatch(r'[0-9]{2,8}(?:\*[0-9]{2,8}){0,999}|[A-Za-z0-9._-]{1,64}',target):raise ValueError('只能邀请分机')
+        elif not re.fullmatch(r'(?:[A-Za-z0-9_.+*#-]{1,64}|sip:[A-Za-z0-9_.+*#-]{1,64}@[A-Za-z0-9_.:\[\]-]{1,255})',target):raise ValueError('被叫号码或 SIP URI 格式错误')
+        # With conferences on, an extension call also asks for the member list, so a fixed room (e.g. 9001)
+        # or a rejoin (meet-…) shows its members. Outside numbers never carry it.
+        caps=self.client.conference_caps
+        conference=bool(conference or (caps and re.fullmatch(r'[0-9]{2,8}|meet-[A-Za-z0-9._-]{1,59}',target)))
         self.begin_call('呼出',target);self.early=None;self.ringing_at=None;self.status('dialing','正在拨号');res=None;early=None
         self.video=None;self.video_front=True;vp=self._open_video_port() if video else None
         try:
@@ -448,13 +468,17 @@ class Phone(threading.Thread):
                 if 180<=code<200 and self.ringing_at is None:self.ringing_at=time.monotonic()+(1.5 if early and early.thread else 0)
             if self.cancel_requested.is_set():raise CallCancelled('呼叫已取消')
             self.client.place=place
-            d=self.client.invite(target,p,timeout=65,video_port=vp,provisional_callback=provisional,call_id_callback=lambda cid:self.history.update(self.call,call_id=cid))
+            d=self.client.invite(target,p,timeout=65,video_port=vp,provisional_callback=provisional,call_id_callback=lambda cid:self.history.update(self.call,call_id=cid),conference=conference)
             if early:early.close()
             if self.cancel_requested.is_set():self.client.hangup();raise CallCancelled('呼叫已取消')
             self.open_media(d,p,res)
             if self.video:self._begin_video(d)
         except Exception as e:
             if isinstance(e,OSError) and self.client:self.client.refresh_due_at=0
+            if '｜' in str(e):self.emit('error',call_failure(e))   # conference refusals: say why (会议已结束, 人数已满…)
+            if register_first(e) and self.client:
+                # Taken offline by the server: register again now, which brings the update prompt if that is why.
+                c=self.client;c.registered=False;c.registration_wanted=True;c.retry_at=0
             if not isinstance(e,CallCancelled) and not needs_udp(e,self.config.get('transport','UDP')):self.emit('outcome',{'id':self.call,'peer':target,'say':outcome(e,self.ringing_at is not None)})
             self.abort_call(e)
             if not isinstance(e,CallCancelled):self.log(f"呼叫失败：{e} · {self.config.get('transport','')} · 本机 {self.client.local_host if self.client else ''} · 语音地址 {self.client.seen_host or self.client.local_host if self.client else ''}",'warn')
@@ -504,7 +528,10 @@ class Phone(threading.Thread):
             except Exception as e:self.log('录音关闭异常：'+str(e),'error')
             self.recording=None
         if self.call:self.history.update(self.call,state=reason,end=now(),duration=int(time.monotonic()-self.started_at) if self.started_at is not None else 0)
-        self.call=None;self.started_at=None;self.emit('refresh');self.emit('peer','');self.status('ready' if self.client and self.client.registered else 'offline',reason)
+        conf=self.conference_info() or self.current_conference;self.current_conference=None
+        if conf and self.call:self.history.update(self.call,conference=conf.get('id',''),conference_room=conf.get('room',''))
+        if self.client:self.client.conference_roster=None
+        self.call=None;self.started_at=None;self.call_target='';self.emit('refresh');self.emit('peer','');self.status('ready' if self.client and self.client.registered else 'offline',reason)
         if self.network_changed:self.commands.put(('reconnect',()))
     def messages(self,targets,text,request_id):
         """One text to several people, one after the other, so that calls and new messages are still noticed in between."""
@@ -586,6 +613,58 @@ class Phone(threading.Thread):
         try:self.client.drop_video()
         except Exception as e:self.log(f'切回语音失败：{e}','warn')
         finally:self._drop_video();self.emit('detail','已切回语音')
+    # ---- server-mixed conference (extensions only) ----
+    def conference_info(self):
+        """The conference of the current or ringing call: {id, owner, room, members[]} or None."""
+        c=self.client
+        if not c or not self.call:return None
+        d=getattr(c,'dialog',None)
+        if d:return d.get('conference')
+        p=c.pending_incoming
+        return p.get('conference') if p else None
+    def conference(self,numbers,video=False):
+        """Start a conference: one INVITE to 1202*1203*…; the server calls everyone and mixes."""
+        c=self.client
+        if not c or not c.conference_caps:raise RuntimeError('服务器未开启会议功能')
+        caps=c.conference_caps;own=self.config.get('user','')
+        nums=[n for n in extensions(numbers) if n!=own]
+        if not nums:raise ValueError('请至少选择一个其他分机')
+        if caps.get('max') and len(nums)+1>caps['max']:raise ValueError(f"会议最多 {caps['max']} 人（含自己）")
+        self.dial(conference_target(nums,own),video=bool(video and caps.get('video')),conference=True)
+    def rejoin(self,conference_id,video=False):
+        """Back into a running conference after a dropout (only invited extensions may)."""
+        self.dial(str(conference_id),video=video,conference=True)
+    def conference_add(self,numbers):
+        """Add people. In a conference: invite MESSAGE. In a two-party extension call: BYE, wait ~1 s, then
+        INVITE peer*new — the server does not turn a two-party call into a conference by itself."""
+        nums=extensions(numbers);info=self.conference_info()
+        if info:return self._conference_send(info,conference_body('invite',nums),'正在邀请…')
+        if self.state!='active' or not self.client or not getattr(self.client,'dialog',None):raise RuntimeError('接通后才能加人')
+        try:peer=extensions([short_number(self.call_target)])[0]
+        except ValueError:raise ValueError('外线通话不能转为会议')
+        video=bool(self.video);c=self.client
+        try:c.hangup()
+        except Exception as e:self.log(f'转为会议时挂断未确认：{e}','warn')
+        self.finish('已转为会议')
+        time.sleep(1)
+        self.conference([peer]+nums,video=video)
+    def conference_mute(self,number,on):
+        info=self.conference_info()
+        if not info:raise RuntimeError('当前不在会议中')
+        self._conference_send(info,conference_body('mute',[number],on),'')
+    def conference_remove(self,number):
+        info=self.conference_info()
+        if not info:raise RuntimeError('当前不在会议中')
+        self._conference_send(info,conference_body('remove',[number]),'')
+    def conference_end(self):
+        info=self.conference_info()
+        if not info:raise RuntimeError('当前不在会议中')
+        self._conference_send(info,conference_body('end'),'正在结束会议…')
+    def _conference_send(self,info,body,note):
+        status,why=self.client.conference_action(info['id'],body)
+        if why:raise RuntimeError(why)   # shown to the user as an error toast
+        if note:self.emit('detail',note)
+        self.log(f"会议操作 {body.get('action')}：SIP {status}")
     def hold(self):
         if not self.media:raise RuntimeError('当前无通话')
         try:
@@ -601,9 +680,12 @@ class Phone(threading.Thread):
                 if self.unanswered:self.probing=False;self.unanswered=False
                 self.reset_probe()
                 if result and self.state in ('offline','registering'):self.status('ready','自动重新注册成功')
+            except UpgradeRequired as e:
+                self.version_too_low(e);return
             except Exception as e:
                 self.unanswered=False;self.reset_probe();self.status('offline','连接不上服务器，正在自动重试');self.log(str(e),'warn')
         if not c.registered:return
+        if self.call:self.current_conference=self.conference_info() or self.current_conference
         if self.call and c.transport=='UDP' and c.sock and time.monotonic()-self.last_keepalive>=25:
             # RFC 5626 keep-alive during a call; while idle, watch_server() keeps the router mapping open.
             self.last_keepalive=time.monotonic();c.sock.sendto(b'\r\n\r\n',(c.server,c.port))
