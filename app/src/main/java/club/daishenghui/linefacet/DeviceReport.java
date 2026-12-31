@@ -10,6 +10,13 @@ final class DeviceReport {
      * The same after uninstalling and installing again: made from Android's own number for this phone, user and signing key.
      * It changes only when the phone is reset to factory settings or the app is signed with another key.
      */
+    /** The random id the server tells this extension's devices apart by (X-Device-Info id=, server doc 多设备登录 §2):
+     *  made at first install and kept; never IMEI, MAC, advertising id, ANDROID_ID or phone number. */
+    static String loginId(Context c){
+        String s=prefs(c).getString("login_id","");
+        if(!s.matches("[0-9a-f]{32}")){byte[] b=new byte[16];new java.security.SecureRandom().nextBytes(b);StringBuilder x=new StringBuilder();for(byte v:b)x.append(String.format(Locale.ROOT,"%02x",v));s=x.toString();prefs(c).edit().putString("login_id",s).apply();}
+        return s;
+    }
     static String id(Context c){
         String a=Settings.Secure.getString(c.getContentResolver(),Settings.Secure.ANDROID_ID);if(a!=null&&a.matches("[0-9a-fA-F]{8,16}")&&!a.equals("9774d56d682e549c"))return UUID.nameUUIDFromBytes(("LineFacet:"+a).getBytes(java.nio.charset.StandardCharsets.US_ASCII)).toString();
         String s=prefs(c).getString("device_id","");if(s.isEmpty()){s=UUID.randomUUID().toString();prefs(c).edit().putString("device_id",s).apply();}return s;

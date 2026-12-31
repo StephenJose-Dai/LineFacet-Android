@@ -258,6 +258,10 @@ class SipClient:
         self.pending_incoming = None; self.incoming_finals = {}; self.refresh_due_at = float("inf"); self.registered_until = 0; self.registered = False; self.expires = 300; self.call_id = secrets.token_hex(12)
         self.local_host = "0.0.0.0"; self.local_port = 0; self.cseq = 1
         self.communication_archive=None;self.message_finals={};self.last_invite_id=None
+        self.settings_version=0
+        # other devices of this extension (server doc 多设备登录): who is in a call (None = nobody), the newest
+        # in-call notice number, a sign-out from the server, a ringing call taken elsewhere, seen messages
+        self.other_call=None;self.other_call_n=0;self.signed_out='';self.elsewhere=None;self.seen_messages=[];self.login_id=''
         self.file_service='';self.file_msg_seen=[]  # X-LineFacet-Files header (V26.12.273000+) and dedup of file-message ids
         # Server-mixed conferences (V26.12.300600+): None = not offered; roster = latest member list (full list each time).
         self.conference_caps=None;self.conference_roster=None;self.conference_seq=0
@@ -422,7 +426,8 @@ class SipClient:
             f"CSeq: {self.cseq} {method}",
             f"Contact: <sip:{self.username}@{hostport(self.local_host,self.local_port)};transport={self.transport.lower()}>",
             f"Expires: {int(expires if expires is not None else self.expires)}", "User-Agent: NexusLink",*([f"X-LineFacet-Device: {self.device}"] if self.device and method=='REGISTER' and re.fullmatch(r'[A-Za-z0-9=;%._~-]{1,600}',self.device) else []),
-            *([f'X-Device-Info: {self.network}'] if method=='REGISTER' and re.fullmatch(r'[^\r\n\x00-\x1f]{1,400}',self.network) else []),
+            *([f'X-Device-Info: {self._device_info()}'] if method=='REGISTER' and re.fullmatch(r'[^\r\n\x00-\x1f]{1,400}',self._device_info()) else []),
+            *(['X-LineFacet-Sent: 1'] if method=='REGISTER' else []),
             *([f'X-LineFacet-Location: {self.location}'] if method=='REGISTER' and re.fullmatch(r'[A-Za-z0-9=;%:._~-]{1,700}',self.location) else []),
         ]
         if authorization:
@@ -450,20 +455,33 @@ class SipClient:
         if status != 200: raise RuntimeError(f"SIP Digest 注册失败：{status} {start}")
         return self._registered_result(status,headers)
 
+    def _device_info(self):
+        """X-Device-Info with this installation's random id first (made at first install; never IMEI, MAC,
+        advertising id or phone number), so the server tells the devices of one extension apart."""
+        net=re.sub(r'(?:^|;\s*)id=[^;]*','',self.network or '').strip('; ')
+        lid=self.login_id if re.fullmatch(r'[A-Za-z0-9]{16,64}',self.login_id or '') else ''
+        return '; '.join(x for x in (f'id={lid}' if lid else '',net) if x)
+
     def _check_upgrade(self,status,headers):
-        """403 + X-LineFacet-Upgrade: this version is below the server's minimum. Not a password problem."""
+        """403 + X-LineFacet-Upgrade: this version is below the server's minimum. Not a password problem.
+        403 + X-LineFacet-Devices: too many devices are signed in to this extension."""
         if status!=403:return
-        from .conference import parse_upgrade, UpgradeRequired
+        from .conference import parse_upgrade, UpgradeRequired, device_limit
         info=parse_upgrade(headers.get('x-linefacet-upgrade',''))
         if info:
             self.registered=False;self.registration_wanted=False   # stop automatic re-login until the user retries
             raise UpgradeRequired(info)
+        limit=device_limit(headers.get('x-linefacet-devices',''))
+        if limit:
+            # replaced / signed out / refused: never retried by itself; the next login uses a new Call-ID
+            self.registered=False;self.registration_wanted=False;self.signed_out=limit
+            raise RuntimeError(limit)
 
     def send_message(self,target,text):
         """SIP MESSAGE, not a guarantee of mobile SMS delivery."""
         from .sip_server import Message, user
         if not self.registered:raise RuntimeError('SIP not registered')
-        if getattr(self,'dialog',None) or self.pending_incoming:raise RuntimeError('SIP call active')
+        # messages work during calls too (other devices of the extension may be in one)
         target=str(target).strip()
         if not target.startswith('sip:'):target=f'sip:{target}@{self.domain}'
         if any(c.isspace() or c in '<>;' for c in target):raise ValueError('Invalid SIP target')
@@ -525,7 +543,7 @@ class SipClient:
         from .sip_server import Message, user
         import json as _json
         if not self.registered:raise RuntimeError('SIP not registered')
-        if getattr(self,'dialog',None) or self.pending_incoming:raise RuntimeError('SIP call active')
+        # messages work during calls too (other devices of the extension may be in one)
         if not re.fullmatch(r'[0-9a-fA-F]{32}',str(file_id or '')):raise ValueError('Invalid file id')
         target=str(target).strip()
         if not target.startswith('sip:'):target=f'sip:{target}@{self.domain}'
@@ -570,6 +588,10 @@ class SipClient:
         self._seen_as(headers)
         # File-SMS service advertised by the server (e.g. "http;port=8769;max=104857600"); empty = disabled.
         self.file_service=headers.get('x-linefacet-files','').strip()
+        m=re.search(r'version=(\d{1,18})',headers.get('x-linefacet-settings',''))
+        if m:self.settings_version=int(m.group(1))   # shared settings of this extension's devices
+        from .conference import in_call
+        self.other_call=in_call(headers.get('x-linefacet-devices',''))   # updated by every registration answer
         from .conference import parse_caps
         self.conference_caps=parse_caps(headers.get('x-linefacet-conference'))
         expires=self.expires
@@ -668,6 +690,12 @@ class SipClient:
         if status!=200:
             from .conference import failure
             why=failure(status,start.split(' ',2)[2] if start.count(' ')>=2 else '',rh.get('warning','')) if conference or 'conference' in start.lower() else ''
+            if status==486:
+                from .conference import in_call
+                other=in_call(rh.get('x-linefacet-devices',''))
+                if other is not None:
+                    # our own extension is in a call on another device (a 486 without the header: callee busy)
+                    self.other_call=other;why=f"此分机正在 {other or '其他设备'} 上通话，本机暂时不能拨打"
             raise RuntimeError(f'SIP INVITE 失败：{status} {start}'+(f'｜{why}' if why else ''))
         to_header=rh.get('to','')
         m=re.search(r';tag=([^;>]+)',to_header); remote_tag=m.group(1) if m else ''
@@ -766,7 +794,26 @@ class SipClient:
                 self.sock.sendto(self.message_finals[key][1],peer);return None
             if len(self.message_finals)>=1024:
                 self._incoming_response(req,peer,503,'Service Unavailable','');return None
-            from .conference import ROSTER_TYPE, parse_roster
+            from .conference import ROSTER_TYPE, parse_roster, SESSION_TYPE, session_event
+            if (req.get('content-type') or '').split(';')[0].strip().lower()==SESSION_TYPE:
+                # about this sign-in, from sip:session@server: 200 first, never a text message
+                packet=self._incoming_response(req,peer,200,'OK','');self.message_finals[key]=(now+64,packet)
+                ev=session_event(req.body)
+                if ev and ev[0]=='signed-out':
+                    self.signed_out=ev[1];self.registration_wanted=False   # stop renewing; a call goes on
+                    if not getattr(self,'dialog',None):self.registered=False
+                    return {'event':'signed-out','text':ev[1]}
+                if ev and ev[0]=='in-call':
+                    if ev[3] and ev[3]<self.other_call_n:return None   # older than what we know
+                    self.other_call_n=ev[3];self.other_call=ev[2] if ev[1] else None
+                    return {'event':'in-call','device':self.other_call}
+                return None
+            if (req.get('content-type') or '').split(';')[0].strip().lower()=='application/vnd.linefacet.settings+json':
+                # another device of this extension changed the shared settings: not a text message
+                packet=self._incoming_response(req,peer,200,'OK','');self.message_finals[key]=(now+64,packet)
+                try:self.settings_version=int(__import__('json').loads(req.body.decode('utf-8')).get('version',0))
+                except (ValueError,UnicodeError,AttributeError,TypeError):pass
+                return {'event':'settings'}
             if (req.get('content-type') or '').split(';')[0].strip().lower()==ROSTER_TYPE:
                 packet=self._incoming_response(req,peer,200,'OK','');self.message_finals[key]=(now+64,packet)
                 try:roster=parse_roster(req.body)
@@ -794,8 +841,24 @@ class SipClient:
                         packet=self._incoming_response(req,peer,200,'OK','');self.message_finals[key]=(now+64,packet);return None
                     self.file_msg_seen.append(mid)
                     del self.file_msg_seen[:-512]
+            # every device of the extension gets each message; late or repeated deliveries keep From + Call-ID
+            seen=f"{sender}|{req.get('call-id')}"
+            if seen in self.seen_messages:
+                packet=self._incoming_response(req,peer,200,'OK','');self.message_finals[key]=(now+64,packet);return None
+            self.seen_messages.append(seen);del self.seen_messages[:-1024]
+            at=None
             try:
-                aid=archive.begin('MESSAGE',req.get('call-id'),self.username,sender,self.username,peer=str(peer[0]),route=f'{self.server}:{self.port}',body=req.body,content_type=req.get('content-type'),sequence=req.get('cseq'),direction='呼入',voicemails=vms)
+                t=int((req.get('x-linefacet-time') or '').strip())
+                if 1500000000<t<4000000000:at=__import__('datetime').datetime.fromtimestamp(t).astimezone().isoformat(timespec='seconds')
+            except ValueError:pass
+            extra={'time':at} if at else {}
+            try:
+                # a copy of what this extension sent from another of its devices: X-LineFacet-Sent: to=1203
+                sent=re.search(r'(?:^|;)\s*to=([^;\s]+)',req.get('x-linefacet-sent') or '')
+                if sent:
+                    aid=archive.begin('MESSAGE',req.get('call-id'),self.username,self.username,sent.group(1),peer=str(peer[0]),route=f'{self.server}:{self.port}',body=req.body,content_type=req.get('content-type'),sequence=req.get('cseq'),direction='呼出',**extra)
+                else:
+                    aid=archive.begin('MESSAGE',req.get('call-id'),self.username,sender,self.username,peer=str(peer[0]),route=f'{self.server}:{self.port}',body=req.body,content_type=req.get('content-type'),sequence=req.get('cseq'),direction='呼入',voicemails=vms,**extra)
                 archive.response(aid,200)
             except Exception:
                 self._incoming_response(req,peer,500,'Archive Unavailable','');return None
@@ -843,7 +906,10 @@ class SipClient:
         if method=='CANCEL':
             if p and key==p['key']:
                 self._incoming_response(req,peer,200,'OK',p['tag']);self._finish_invite(487,'Request Terminated')
-                return {'event':'cancelled'}
+                # RFC 3326 Reason: answered (cause=200) or declined (cause=603) on another device of this extension
+                from .conference import elsewhere
+                where=elsewhere(req.get('reason'),req.get('x-linefacet-device'))
+                return {'event':'cancelled','elsewhere':where}
             self._incoming_response(req,peer,481,'Call/Transaction Does Not Exist',secrets.token_hex(8));return None
         if method=='ACK':
             d=getattr(self,'dialog',None)
@@ -1223,6 +1289,9 @@ class SipClient:
         try:request=parse(data)
         except ValueError:return False
         self._incoming_response(request,peer,200,'OK','');self.dialog=None
+        # answered at the same moment on two devices: the later one gets ACK, then a BYE with Reason
+        from .conference import elsewhere
+        self.elsewhere=elsewhere(request.get('reason'),request.get('x-linefacet-device'))
         return True
 
     def send_dtmf(self, digit, timeout=5):

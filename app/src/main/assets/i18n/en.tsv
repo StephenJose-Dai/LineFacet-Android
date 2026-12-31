@@ -108,6 +108,8 @@ LineFacet 使用条款与隐私说明	LineFacet Terms of Use & Privacy Notice
 视频通话（仅限分机互打）	Video call (extension-to-extension only)
 发起多方会议（仅限分机）	Start a conference (extensions only)
 挂断	Hang up
+此分机正在 	This extension is in a call on 
+ 上通话，本机只能拨打紧急号码，短信照常使用	; only emergency numbers can be dialled here, messages still work
 ＋  拨打国外号码	＋  Call overseas number
 呼叫 	Calling 
 发送短信	Send message
@@ -533,9 +535,20 @@ AMR · 最小，约 0.1 MB/分钟	AMR · smallest, ~0.1 MB/min
 安装包与发布信息不一致，已停止安装	The package doesn’t match the release info; install stopped
 新版本与当前应用的签名不同，无法直接覆盖。如当前是旧的调试版，请先卸载，再安装正式版	The new build’s signature differs from the current app, so it can’t overwrite it. If this is an old debug build, uninstall it first, then install the release build
 无法核对应用签名	Can’t verify the app signature
+已同步其他设备的设置	Settings synced from your other devices
+设置同步失败	Settings sync failed
 图片压缩失败，按原图发送	Image compression failed; sending the original
 视频压缩失败，按原片发送	Video compression failed; sending the original
 音频压缩失败，按原文件发送	Audio compression failed; sending the original file
+已在 (.+) 接听	
+已在 (.+) 拒接	
+此分机已在 (.+) 登录，本机已退出	
+此分机正在 (.+) 上通话，本机暂时不能拨打	
+此分机正在 (.+) 上通话，本机只能拨打紧急号码，短信照常使用	
+这个分机最多同时在 (\\d+) 台 (.+) 设备上登录，请先在其他设备上退出	
+这个分机最多同时登录 (\\d+) 台设备，请先在其他设备上退出	
+这个分机不允许在 (.+) 上登录，请联系管理员	
+呼叫失败：此分机正在 (.+) 上通话，本机暂时不能拨打(.*)	
 版本信息无效	Invalid version
 安装包信息无效	Invalid package info
 开启骚扰拦截	Enable blocking
@@ -1123,6 +1136,8 @@ x86（32 位）	x86 (32-bit)
 号码不完整	Incomplete number
 服务器不接受这次通话的语音设置	The server rejected this call’s audio settings
 服务器或线路暂时不可用	The server or line is temporarily unavailable
+此分机正在	This extension is in a call on
+Messages also go out during a call (server doc 多设备登录 §6).	Messages also go out during a call.
 本端挂断	You hung up
 INVITE 失败：488	
 INVITE 失败：403	
@@ -1140,6 +1155,7 @@ REGISTER 成功
 ，本机 	
 ；已停止自动登录	
 请先注册并结束当前呼叫	Register and end the current call first
+请先注册	Please sign in first
 接通后才能录音	
 录音已开始	
 已接通 · 	
@@ -1163,8 +1179,8 @@ REGISTER 成功
 已注册 · 	
 连接失败，正在自动重试	Connection failed; retrying automatically
 暂时连不上服务器，正在自动重试	Can’t reach the server right now; retrying automatically
-注册失败	Registration failed
 服务端不支持通话中更新位置（SIP 	
+ 上通话，本机暂时不能拨打	; you can't dial from here for now
 被叫号码或 SIP URI 格式错误	Invalid number or SIP URI
 呼叫已取消	Call canceled
 服务器要求使用 UDP 通话（SIP 488）	
@@ -1179,10 +1195,10 @@ REGISTER 成功
 会议最多 	Conferences allow at most 
  人（含自己）	
 通话已恢复	Call resumed
-远端结束或 ACK 超时	
 对方开启了视频	The other party turned on video
 （状态待核对）	
 状态 	
+注册失败	Registration failed
 注册失败，将自动重试：	
 未上报	
 通话中位置未送达：	
@@ -1197,6 +1213,7 @@ REGISTER 成功
 转为会议时挂断未确认：	
 自动重新注册成功	Re-registered automatically
 连接不上服务器，正在自动重试	Can’t reach the server; retrying automatically
+远端结束或 ACK 超时	
 媒体：	
 记录无法加密保存：	
 操作 	
@@ -1204,6 +1221,7 @@ REGISTER 成功
 连接中断；已成功注册过的账户将重试	Connection dropped; accounts that registered before will retry
 注销未确认：	
 录音创建失败：	
+其他设备	another device
  · 本机 	
  · 语音地址 	
 媒体关闭异常：	Media close error: 
@@ -1215,10 +1233,10 @@ REGISTER 成功
 未发送：	
 发送失败，状态待核对：	
 未连接服务器	
-对方取消	Caller canceled
 正在处理	Processing
 对方振铃	Ringing the other party
 早期媒体	Early media
+对方取消	Caller canceled
 未知操作	Unknown action
 音频设备错误：	Audio device error: 
 麦克风读取失败	Microphone read failed
@@ -1308,12 +1326,28 @@ REGISTER 成功
 未知运营商	
 号码格式不正确	Invalid number format
 计费参数无效	
+这个分机不能在本机登录，请联系管理员	This extension can't sign in here; contact the administrator
 您没有加入这场会议的权限	You don’t have permission to join this conference
 您不在会议中	You’re not in the conference
 会议已结束	The conference has ended
 请先结束当前通话	Please end the current call first
 会议操作格式不正确	Invalid conference request
+此分机已在其他设备登录，本机已退出	This extension signed in on another device; signed out here
+管理员已让本机退出登录	The administrator signed this device out
+这个分机同时登录的设备已满，请先在其他设备上退出	Too many devices are signed in to this extension; sign out on another one first
+已在 	On 
 媒体设置不能加入会议	The media settings can’t join the conference
+其他 SIP 软件	other SIP apps
+这个分机不允许在 	This extension may not sign in on 
+ 上登录，请联系管理员	; contact the administrator
+这个分机最多同时在 	This extension can be signed in on at most 
+ 台 	 
+ 设备上登录，请先在其他设备上退出	 devices; sign out on another one first
+这个分机最多同时登录 	This extension can be signed in on at most 
+ 台设备，请先在其他设备上退出	 devices; sign out on another one first
+这种设备	this kind of device
+此分机已在 	This extension signed in on 
+ 登录，本机已退出	; signed out here
 回声消除支持8/16 kHz，尾长64或128ms	
 回声消除器已关闭	
 回声消除音频帧长度不匹配	

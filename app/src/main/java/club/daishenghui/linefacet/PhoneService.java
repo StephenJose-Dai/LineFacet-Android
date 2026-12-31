@@ -81,7 +81,7 @@ public final class PhoneService extends Service {
     /** "重试" after a version refusal (or after updating): log in again with the saved account. */
     void retryLogin(){if(account!=null&&!closing&&!suspended)connect();}
     private void connect(){
-        try{Position.serve(this,true);account.put("network",Position.network(this)).put("location",Position.report(this)).put("device",DeviceReport.header(this)).put("block",Blocker.rules(this)).put("record",getSharedPreferences("linefacet",MODE_PRIVATE).getBoolean("record",false));}catch(JSONException ignored){}
+        try{Position.serve(this,true);account.put("network",Position.network(this)).put("login_id",DeviceReport.loginId(this)).put("location",Position.report(this)).put("device",DeviceReport.header(this)).put("block",Blocker.rules(this)).put("record",getSharedPreferences("linefacet",MODE_PRIVATE).getBoolean("record",false));}catch(JSONException ignored){}
         command("connect",new JSONArray().put(account));
     }
     /** Android announces the switch at once; the timer covers everything else. */

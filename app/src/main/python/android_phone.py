@@ -84,7 +84,8 @@ class Bridge:
         client=self.phone.client;self.state['retrying']=bool(client and client.registration_wanted and not client.registered)
         if self.refresh or time.monotonic()-self.last_refresh>2:
             self.state['calls']=self.history.rows('call')[:100]
-            messages=self.history.rows('message')
+            # by the time each was sent (a late delivery carries X-LineFacet-Time), newest first
+            messages=sorted(self.history.rows('message'),key=_when,reverse=True)
             self.state['messages']=messages[:100]
             current={r['id'] for r in messages if r.get('direction')=='呼入'}
             new=[r for r in reversed(messages) if r.get('direction')=='呼入' and r['id'] not in self.known_incoming]
@@ -109,6 +110,8 @@ class Bridge:
         self.state['video_offered']=bool(self.phone.incoming_video)
         try:self.state['file_service']=self.phone.file_service() or ''
         except Exception:self.state['file_service']=''
+        try:self.state['settings_version']=int(getattr(self.phone.client,'settings_version',0) or 0) if self.phone.client else 0
+        except Exception:self.state['settings_version']=0
         if vs and vs.error:self.state['video_error']=vs.error
         # Server-mixed conference: what the server offers, the current/ringing conference, and a version refusal.
         self.state['conference_caps']=client.conference_caps if client and client.registered else None
@@ -116,7 +119,17 @@ class Bridge:
         except Exception:conf=None
         self.state['conference']=json.loads(json.dumps(conf)) if conf else None
         self.state['upgrade']=self.phone.upgrade
+        # other devices of this extension (server doc 多设备登录): one in a call (banner, no dialling except
+        # emergency numbers), or this device signed out by the server
+        other=self.phone.other_call()
+        self.state['other_call']=None if other is None else (other or '其他设备')
+        self.state['signed_out']=self.phone.signed_out
         return json.dumps(self.state,ensure_ascii=False,default=str)
     def shutdown(self):
         self.phone.submit('shutdown');self.phone.join(12)
         if not self.phone.is_alive():self.history.db.close()
+
+def _when(row):
+    import datetime as _dt
+    try:return _dt.datetime.fromisoformat(row.get('time','')).timestamp()
+    except (TypeError,ValueError):return 0

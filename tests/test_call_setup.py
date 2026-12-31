@@ -46,9 +46,9 @@ class CallSetup(unittest.TestCase):
         r=result();self.assertEqual((r['done'],r['total'],r['failed']),(3,3,['1203'])) # 1203 is not signed in; the rest still get it
         self.wait(lambda:len(self.snap('1202')['messages'])==2);self.assertEqual({m['text'] for m in self.snap('1202')['messages']},{text})
         self.assertEqual([m['target'].split('@')[0].replace('sip:','') for m in self.snap('1201')['messages']],['1202','1203','1202'])
-        # During a call nothing is lost: each text stays in its conversation as not sent.
+        # Messages also go out while a call rings (server doc 多设备登录 §6); the call is not disturbed.
         self.send('1202','dial','1201');self.wait(lambda:self.states()==['ringing','dialing']);self.send('1201','messages',['1202','1203'],'later','g2');self.wait(lambda:result().get('request')=='g2' and result()['finished'])
-        self.assertEqual(result()['failed'],['1202','1203']);self.assertEqual([(m['text'],m['state']) for m in self.snap('1201')['messages'][:2]],[('later','未发送：通话中')]*2);self.assertEqual(self.states(),['ringing','dialing'])
+        self.assertEqual(result()['failed'],['1203']);self.assertEqual(self.states(),['ringing','dialing'])
         self.send('1201','hangup');self.wait(lambda:self.states()==['ready','ready'])
     def test_caller_hears_why_the_call_was_not_connected(self):
         said=lambda:self.snap('1201').get('outcome') or {}
@@ -84,6 +84,29 @@ class CallSetup(unittest.TestCase):
               'Content-Type: text/plain; charset=utf-8\r\nContent-Length: '+str(len(body))+'\r\n\r\n').encode('utf-8')
         c._handle_incoming_request(head+body,(c.server,c.port))
         msgs=self.phones['1201'].history.every('message');self.assertTrue(msgs);self.assertEqual(msgs[0].get('voicemails'),[vid])
+    def test_other_devices_of_the_extension(self):
+        # server doc 多设备登录: in-call notice, late / repeated messages, copies of sent ones, being signed out
+        c=self.phones['1201'].phone.client
+        def msg(cid,headers,body,frm='session',ctype='application/vnd.linefacet.session+json'):
+            body=body.encode('utf-8')
+            head=(f'MESSAGE sip:1201@NexusLink SIP/2.0\r\nVia: SIP/2.0/UDP 127.0.0.1:12345;branch=z9hG4bK{cid};rport\r\n'
+                  f'From: <sip:{frm}@127.0.0.1>;tag=srv\r\nTo: <sip:1201@NexusLink>\r\nCall-ID: {cid}\r\nCSeq: 1 MESSAGE\r\n{headers}'
+                  f'Content-Type: {ctype}\r\nContent-Length: {len(body)}\r\n\r\n').encode('utf-8')
+            return c._handle_incoming_request(head+body,(c.server,c.port))
+        msg('s1','','{"v":1,"event":"in-call","active":true,"device":"HUAWEI Mate 60","n":3}')
+        self.assertEqual(self.snap('1201')['other_call'],'HUAWEI Mate 60')
+        self.send('1201','dial','1202');self.wait(lambda:'HUAWEI Mate 60' in (self.snap('1201').get('error') or {}).get('text',''))
+        self.assertEqual(self.states(),['ready','ready'])
+        msg('s2','','{"v":1,"event":"in-call","active":false,"n":2}');self.assertEqual(self.snap('1201')['other_call'],'HUAWEI Mate 60')  # older
+        msg('s3','','{"v":1,"event":"in-call","active":false,"n":4}');self.assertIsNone(self.snap('1201')['other_call'])
+        for _ in range(2):msg('late1','X-LineFacet-Time: 1798645017\r\n','早上的短信','1203','text/plain; charset=utf-8')
+        msg('copy1','X-LineFacet-Sent: to=1203\r\nX-LineFacet-Time: 1798645020\r\n','手机上发的','1201','text/plain; charset=utf-8')
+        rows=self.phones['1201'].history.every('message')
+        self.assertEqual(sum(r['text']=='早上的短信' for r in rows),1)
+        late=next(r for r in rows if r['text']=='早上的短信');import datetime as dt;self.assertEqual(dt.datetime.fromisoformat(late['time']).timestamp(),1798645017)
+        copy=next(r for r in rows if r['text']=='手机上发的');self.assertEqual((copy['direction'],copy['target']),('呼出','1203'))
+        msg('s4','','{"v":1,"event":"signed-out","reason":"replaced","by":"HUAWEI Mate 60 Android 14"}')
+        self.wait(lambda:self.snap('1201')['state']=='offline');self.assertIn('HUAWEI Mate 60 Android 14',self.snap('1201')['signed_out'])
     def test_offline_while_location_is_off(self):
         c=self.phones['1202'].phone.client;sent=[];send=c._transaction;c._transaction=lambda packet,*a,**k:(sent.append(bytes(packet)),send(packet,*a,**k))[1]
         self.send('1201','dial','1202');self.wait(lambda:self.states()==['dialing','ringing'])

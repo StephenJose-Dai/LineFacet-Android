@@ -150,3 +150,72 @@ class UpgradeRequired(RuntimeError):
     def __init__(self, info):
         super().__init__(info.get('message') or '版本太低，请更新后再试')
         self.info = info
+
+
+def device_name(value):
+    """A device name from the server: UTF-8 percent-encoded (spaces may be left as they are)."""
+    from urllib.parse import unquote
+    text=unquote((value or '').strip().strip('"'),errors='replace')
+    return ''.join(c for c in text if c.isprintable())[:80].strip()
+
+def _device_params(header):
+    parts=(header or '').split(';');vals={}
+    for part in parts[1:]:
+        if '=' in part:
+            k,v=part.split('=',1);vals[k.strip().lower()]=v.strip()
+    return parts[0].strip().lower(),vals
+
+_TYPES={'android':'Android','ios':'iPhone / iPad','ipados':'iPhone / iPad','mac':'Mac','macos':'Mac','windows':'Windows','linux':'Linux'}
+
+def device_limit(header):
+    """403 X-LineFacet-Devices (server doc 多设备登录 §3): replaced / signed-out / refused;reason=limit|type.
+    The text to show, or '' when the header is missing (then 403 means what it always meant)."""
+    if not header:return ''
+    first,vals=_device_params(header)
+    if first=='replaced':return '此分机已在其他设备登录，本机已退出'
+    if first=='signed-out':return '管理员已让本机退出登录'
+    if first=='refused':
+        kind=_TYPES.get(vals.get('type','').lower(),'其他 SIP 软件') if vals.get('type') else ''
+        if vals.get('reason')=='type':return f'这个分机不允许在 {kind or "这种设备"} 上登录，请联系管理员'
+        limit=''.join(c for c in vals.get('limit','') if c.isdigit())
+        if limit and kind:return f'这个分机最多同时在 {limit} 台 {kind} 设备上登录，请先在其他设备上退出'
+        if limit:return f'这个分机最多同时登录 {limit} 台设备，请先在其他设备上退出'
+        return '这个分机同时登录的设备已满，请先在其他设备上退出'
+    return '这个分机不能在本机登录，请联系管理员'
+
+def in_call(header):
+    """X-LineFacet-Devices: in-call;device=HUAWEI%20Mate%2060 -> 'HUAWEI Mate 60' (another device of this
+    extension is in a call; '' = name unknown); None when no other device is in a call."""
+    first,vals=_device_params(header)
+    return device_name(vals.get('device','')) if first=='in-call' else None
+
+def elsewhere(reason,device):
+    """CANCEL / BYE Reason: cause=200 (answered) or cause=603 (declined) on another device of this extension.
+    Returns ('answered'|'declined', device name) or None."""
+    r=(reason or '').replace(' ','').lower()
+    if 'cause=200' in r or 'completedelsewhere' in r:kind='answered'
+    elif 'cause=603' in r or 'declinedelsewhere' in r:kind='declined'
+    else:return None
+    return kind,device_name(device)
+
+def elsewhere_text(kind,device):
+    return f"已在 {device or '其他设备'} {'接听' if kind=='answered' else '拒接'}"
+
+SESSION_TYPE='application/vnd.linefacet.session+json'
+
+def session_event(body):
+    """application/vnd.linefacet.session+json (§4): ('signed-out', text) / ('in-call', active, device, n) / None."""
+    import json as _json
+    try:v=_json.loads(body.decode('utf-8') if isinstance(body,bytes) else body)
+    except (ValueError,UnicodeError):return None
+    if not isinstance(v,dict):return None
+    ev=v.get('event')
+    if ev=='signed-out':
+        by=device_name(str(v.get('by') or ''))
+        if v.get('reason')=='replaced':return ('signed-out',f'此分机已在 {by} 登录，本机已退出' if by else '此分机已在其他设备登录，本机已退出')
+        return ('signed-out','管理员已让本机退出登录')
+    if ev=='in-call':
+        try:n=int(v.get('n') or 0)
+        except (TypeError,ValueError):n=0
+        return ('in-call',bool(v.get('active')),device_name(str(v.get('device') or '')),n)
+    return None

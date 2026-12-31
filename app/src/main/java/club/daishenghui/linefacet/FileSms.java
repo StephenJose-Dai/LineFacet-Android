@@ -119,6 +119,9 @@ final class FileSms {
         return bos.toByteArray();
     }
 
+    /** Any JSON request on the same service (settings sync, see SettingsSync). */
+    Resp json(String method, String uri, byte[] body) throws IOException { return request(method, uri, body, body == null ? null : "application/json"); }
+
     /** Cheap GET to complete Digest login before an upload. */
     boolean login() throws IOException { return request("GET", "/v1/files/limits", null, null).code == 200; }
 

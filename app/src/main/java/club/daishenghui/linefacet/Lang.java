@@ -116,8 +116,25 @@ final class Lang {
             return v != null ? v : toTrad(zh);
         }
         String v = EN_MAP.get(zh); // EN
-        return v != null ? v : zh; // fall back to Chinese until translated
+        if (v != null) return v;
+        for (String[] t : TEMPLATES) {          // engine texts with a device name or number inside
+            java.util.regex.Matcher x = java.util.regex.Pattern.compile(t[0]).matcher(zh);
+            if (x.matches()) { String out = t[1]; for (int i = 1; i <= x.groupCount(); i++) out = out.replace("$" + i, x.group(i)); return out; }
+        }
+        return zh; // fall back to Chinese until translated
     }
+    /** Server doc 多设备登录: texts that carry another device's name or a limit. */
+    private static final String[][] TEMPLATES = {
+        {"已在 (.+) 接听", "Answered on $1"},
+        {"已在 (.+) 拒接", "Declined on $1"},
+        {"此分机已在 (.+) 登录，本机已退出", "This extension signed in on $1; signed out here"},
+        {"此分机正在 (.+) 上通话，本机暂时不能拨打", "This extension is in a call on $1; you can't dial from here for now"},
+        {"此分机正在 (.+) 上通话，本机只能拨打紧急号码，短信照常使用", "This extension is in a call on $1; only emergency numbers can be dialled here, messages still work"},
+        {"这个分机最多同时在 (\\d+) 台 (.+) 设备上登录，请先在其他设备上退出", "This extension can be signed in on at most $1 $2 devices; sign out on another one first"},
+        {"这个分机最多同时登录 (\\d+) 台设备，请先在其他设备上退出", "This extension can be signed in on at most $1 devices; sign out on another one first"},
+        {"这个分机不允许在 (.+) 上登录，请联系管理员", "This extension may not sign in on $1; contact the administrator"},
+        {"呼叫失败：此分机正在 (.+) 上通话，本机暂时不能拨打(.*)", "Call failed: this extension is in a call on $1; you can't dial from here for now$2"},
+    };
     private static String toTrad(String zh) {
         StringBuilder b = new StringBuilder(zh.length());
         for (int i = 0; i < zh.length(); i++) {
