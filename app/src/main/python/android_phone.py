@@ -65,7 +65,7 @@ class Bridge:
         self.state['incoming_events'] = []
     def submit(self, command, arguments='[]'):
         args = json.loads(arguments)
-        if command not in {'connect','disconnect','dial','answer','hangup','message','messages','dtmf','mute','hold','volume','speaker','record','autorecord','reconnect','check','device','block','report','file','file_begin','file_begin_again','file_failed','add_video','drop_video','video_answer','video_cancel','camera','number_check','group','group_create','group_send','group_file','group_recall','group_read','group_reads','group_sync','group_forget','conference','rejoin','conference_add','conference_mute','conference_remove','conference_end'}: raise ValueError('未知操作')
+        if command not in {'connect','disconnect','dial','answer','hangup','message','messages','dtmf','mute','hold','volume','speaker','record','autorecord','reconnect','check','device','block','report','file','file_begin','file_begin_again','file_failed','add_video','drop_video','video_answer','video_cancel','camera','number_check','group','group_create','group_send','group_file','group_recall','group_read','group_reads','group_sync','group_forget','live_location','conference','rejoin','conference_add','conference_mute','conference_remove','conference_end'}: raise ValueError('未知操作')
         self.phone.submit(command,*args)
     # Called directly, not through the phone thread, so lists also work during a call.
     def records(self,kind):return json.dumps(self.history.every(kind),ensure_ascii=False)
@@ -125,6 +125,8 @@ class Bridge:
         self.state['upgrade']=self.phone.upgrade
         self.state['groups']=self.phone.group_rows()
         self.state['number_kinds']=dict(self.phone.number_kinds)   # op=number answers: extension or outside
+        self.state['live_in']=self.phone.live_rows()   # who shares their live position with us
+        self.state['live_error']=self.phone.live_error
         self.state['groups_caps']=self.phone.groups_caps()   # None: no group buttons at all
         self.state['purge_files']=list(self.phone.purge_files)   # recalled attachments: drop the local copies
         # the peer asks to turn the call into a video call: the call screen shows accept / decline

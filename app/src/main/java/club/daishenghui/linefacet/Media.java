@@ -20,7 +20,6 @@ import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
-import android.widget.MediaController;
 import android.widget.VideoView;
 import org.json.JSONObject;
 
@@ -99,12 +98,17 @@ final class Media {
     interface Done { void file(File f); }
 
     /** The original of a file message: the local copy, or downloaded once into the cache. */
-    static void fetch(MainActivity a, String id, Done done) {
+    static void fetch(MainActivity a, String id, Done done) { fetch(a, id, done, false, null); }
+
+    /** The same without any toast (background look at a file); `failed` runs on the main thread on failure. */
+    static void fetchQuiet(MainActivity a, String id, Done done, Runnable failed) { fetch(a, id, done, true, failed); }
+
+    private static void fetch(MainActivity a, String id, Done done, boolean quiet, Runnable failed) {
         File have = local(a, id);
         if (have != null) { done.file(have); return; }
         FileSms client = a.fileClient();
-        if (client == null) { a.toast("当前账户暂不支持文件短信"); return; }
-        a.toast("正在加载…");
+        if (client == null) { if (!quiet) a.toast("当前账户暂不支持文件短信"); if (failed != null) failed.run(); return; }
+        if (!quiet) a.toast("正在加载…");
         new Thread(() -> {
             try {
                 if (!client.login()) throw new IOException("文件服务登录失败");
@@ -115,7 +119,7 @@ final class Media {
                 a.runOnUiThread(() -> { if (!a.isDestroyed()) done.file(out); });
             } catch (Exception | OutOfMemoryError e) {
                 String m = e.getMessage();
-                a.runOnUiThread(() -> { if (!a.isDestroyed()) a.toast(m == null ? "加载失败" : m); });
+                a.runOnUiThread(() -> { if (failed != null) failed.run(); if (!a.isDestroyed() && !quiet) a.toast(m == null ? "加载失败" : m); });
             }
         }, "linefacet-fetch").start();
     }
@@ -144,7 +148,27 @@ final class Media {
     // ------------------------------------------------------------------ viewing
 
     /** Full-screen picture: pinch or double-tap to zoom, drag to move, tap to close. */
-    static void viewImage(MainActivity a, String id) {
+    static void viewImage(MainActivity a, String id) { viewImage(a, id, null); }
+
+    /** What an attachment really is (decided from its content when possible): see MediaKind. */
+    static String kindOf(Context c, org.json.JSONObject f) { return MediaKind.of(c, f); }
+
+    /** Tap on an attachment whose kind was not known for sure: fetch it, look at it, open it the right way. */
+    static void openAuto(MainActivity a, String id, String name, Runnable menu, Runnable changed) {
+        fetch(a, id, f -> {
+            String k = MediaKind.look(a, id, f);
+            if (changed != null) changed.run();
+            switch (k) {
+                case "video": playVideo(a, id, menu); break;
+                case "image": viewImage(a, id, menu); break;
+                case "audio": Voice.toggle(a, id, changed == null ? () -> {} : changed); break;
+                default: a.toast("这个文件手机里打不开，可以长按选“下载”后用其他应用打开");
+            }
+        });
+    }
+
+    /** The picture full screen; holding it opens the same menu as holding the message (download, save as…). */
+    static void viewImage(MainActivity a, String id, Runnable menu) {
         fetch(a, id, f -> {
             Bitmap b;
             try {
@@ -157,29 +181,111 @@ final class Media {
             if (b == null) { a.toast("无法显示这张图片"); return; }
             Dialog d = new Dialog(a, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
             Zoom z = new Zoom(a, b, d::dismiss);
+            z.longPress = menu;
             d.setContentView(z);
             d.show();
         });
     }
 
     /** Plays a video in the app (no other app needed). */
-    static void playVideo(MainActivity a, String id) {
+    static void playVideo(MainActivity a, String id) { playVideo(a, id, null); }
+
+    /**
+     * Plays a video in the app, like WeChat: the picture whole and centred on black, a round ✕ at the top
+     * right, at the bottom a play / pause triangle, the time, a progress bar to drag and the length. While it
+     * plays the controls hide after 2 s without a touch; a tap shows or hides them. At the end the triangle
+     * (at the bottom or in the middle) plays it again. Holding the picture opens the message menu.
+     */
+    static void playVideo(MainActivity a, String id, Runnable menu) {
         fetch(a, id, f -> {
             Dialog d = new Dialog(a, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+            android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
             FrameLayout box = new FrameLayout(a); box.setBackgroundColor(Color.BLACK);
             VideoView v = new VideoView(a);
-            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER);
-            box.addView(v, lp);
-            MediaController mc = new MediaController(a); mc.setAnchorView(v); v.setMediaController(mc);
+            box.addView(v, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+
+            ImageView big = new ImageView(a); big.setImageResource(R.drawable.ic_player_play);
+            int bp = a.dp(20); big.setPadding(bp + a.dp(3), bp, bp - a.dp(3), bp);
+            android.graphics.drawable.GradientDrawable ring = new android.graphics.drawable.GradientDrawable();
+            ring.setShape(android.graphics.drawable.GradientDrawable.OVAL); ring.setColor(0x73000000); ring.setStroke(a.dp(2), 0xddffffff);
+            big.setBackground(ring); big.setVisibility(android.view.View.GONE); big.setContentDescription("播放");
+            box.addView(big, new FrameLayout.LayoutParams(a.dp(76), a.dp(76), Gravity.CENTER));
+
+            ImageView close = new ImageView(a); close.setImageResource(R.drawable.ic_player_close);
+            int cp = a.dp(9); close.setPadding(cp, cp, cp, cp); close.setBackground(a.oval(0x66000000)); close.setContentDescription("关闭");
+            FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(a.dp(42), a.dp(42), Gravity.TOP | Gravity.END);
+            clp.setMargins(0, a.dp(28), a.dp(16), 0);
+            box.addView(close, clp);
+
+            android.widget.LinearLayout bar = new android.widget.LinearLayout(a);
+            bar.setGravity(Gravity.CENTER_VERTICAL); bar.setPadding(a.dp(8), a.dp(28), a.dp(16), a.dp(22));
+            bar.setBackground(new android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0x00000000, 0xb0000000}));
+            ImageView play = new ImageView(a); play.setImageResource(R.drawable.ic_player_pause);
+            int pp = a.dp(10); play.setPadding(pp, pp, pp, pp); play.setContentDescription("暂停");
+            bar.addView(play, new android.widget.LinearLayout.LayoutParams(a.dp(44), a.dp(44)));
+            android.widget.TextView cur = a.txt("0:00", 12, Color.WHITE, false);
+            bar.addView(cur, new android.widget.LinearLayout.LayoutParams(-2, -2));
+            android.widget.SeekBar seek = new android.widget.SeekBar(a);
+            android.content.res.ColorStateList white = android.content.res.ColorStateList.valueOf(Color.WHITE);
+            seek.setProgressTintList(white); seek.setThumbTintList(white); seek.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(0x66ffffff));
+            bar.addView(seek, new android.widget.LinearLayout.LayoutParams(0, a.dp(36), 1));
+            android.widget.TextView total = a.txt("0:00", 12, Color.WHITE, false);
+            bar.addView(total, new android.widget.LinearLayout.LayoutParams(-2, -2));
+            box.addView(bar, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+
+            final boolean[] done = {false}, dragging = {false}, shown = {true};
+            Runnable hide = () -> { if (v.isPlaying() && !dragging[0]) { shown[0] = false; close.animate().alpha(0f).setDuration(200); bar.animate().alpha(0f).setDuration(200); } };
+            Runnable showControls = () -> {
+                shown[0] = true; close.animate().alpha(1f).setDuration(150); bar.animate().alpha(1f).setDuration(150);
+                ui.removeCallbacks(hide); ui.postDelayed(hide, 2000);
+            };
+            Runnable sync = () -> {
+                boolean playing = v.isPlaying();
+                play.setImageResource(playing ? R.drawable.ic_player_pause : R.drawable.ic_player_play);
+                play.setContentDescription(playing ? "暂停" : "播放");
+                big.setVisibility(playing ? android.view.View.GONE : android.view.View.VISIBLE);
+                if (!playing) { ui.removeCallbacks(hide); shown[0] = true; close.setAlpha(1f); bar.setAlpha(1f); }
+            };
+            Runnable toggle = () -> {
+                if (v.isPlaying()) v.pause();
+                else { if (done[0]) { v.seekTo(0); done[0] = false; } v.start(); }
+                sync.run(); showControls.run();
+            };
+            Runnable tick = new Runnable() {
+                @Override public void run() {
+                    if (!d.isShowing()) return;
+                    int dur = Math.max(0, v.getDuration()), pos = done[0] ? dur : Math.max(0, v.getCurrentPosition());
+                    if (!dragging[0]) { seek.setMax(Math.max(1, dur)); seek.setProgress(pos); cur.setText(clock(pos)); }
+                    total.setText(clock(dur));
+                    ui.postDelayed(this, 250);
+                }
+            };
+            play.setOnClickListener(x -> toggle.run());
+            big.setOnClickListener(x -> toggle.run());
+            close.setOnClickListener(x -> d.dismiss());
+            android.view.View.OnClickListener tap = x -> { if (shown[0] && v.isPlaying()) hide.run(); else showControls.run(); };
+            box.setOnClickListener(tap); v.setOnClickListener(tap);
+            bar.setOnClickListener(x -> showControls.run());
+            if (menu != null) { box.setOnLongClickListener(x -> { menu.run(); return true; }); v.setOnLongClickListener(x -> { menu.run(); return true; }); }
+            seek.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(android.widget.SeekBar s, int p, boolean user) { if (user) cur.setText(clock(p)); }
+                @Override public void onStartTrackingTouch(android.widget.SeekBar s) { dragging[0] = true; ui.removeCallbacks(hide); }
+                @Override public void onStopTrackingTouch(android.widget.SeekBar s) {
+                    dragging[0] = false; done[0] = false; v.seekTo(s.getProgress()); if (!v.isPlaying()) v.start(); sync.run(); showControls.run();
+                }
+            });
             v.setVideoURI(Uri.fromFile(f));
-            v.setOnPreparedListener(p -> v.start());
-            v.setOnErrorListener((p, w, e) -> { a.toast("无法播放这个视频"); d.dismiss(); return true; });
-            box.setOnClickListener(x -> d.dismiss());
+            v.setOnPreparedListener(p -> { v.start(); sync.run(); showControls.run(); });
+            v.setOnCompletionListener(p -> { done[0] = true; sync.run(); });
+            v.setOnErrorListener((p, w, e) -> { a.toast("这个视频的格式手机播放不了，可以长按选“下载”后用其他应用打开"); d.dismiss(); if (menu != null) menu.run(); return true; });
             d.setContentView(box);
-            d.setOnDismissListener(x -> v.stopPlayback());
+            d.setOnDismissListener(x -> { ui.removeCallbacksAndMessages(null); v.stopPlayback(); });
             d.show();
+            ui.post(tick);
         });
     }
+
+    private static String clock(int ms) { int s = Math.max(0, ms) / 1000; return s / 60 + ":" + String.format(java.util.Locale.ROOT, "%02d", s % 60); }
 
     /** Saves straight into the phone's Downloads folder. */
     static void download(MainActivity a, String id, String name) {
@@ -222,6 +328,8 @@ final class Media {
             if (playing(id)) { stop(); changed.run(); return; }
             fetch(a, id, f -> {
                 stop();
+                // it turned out to be a video (some phones mark their videos as audio): play the picture too
+                if ("video".equals(MediaKind.look(a, id, f))) { changed.run(); playVideo(a, id, null); return; }
                 try {
                     MediaPlayer p = new MediaPlayer();
                     p.setDataSource(f.getAbsolutePath());
@@ -300,6 +408,7 @@ final class Media {
     // ------------------------------------------------------------------ zoomable picture
 
     private static final class Zoom extends ImageView {
+        Runnable longPress;
         private final Matrix m = new Matrix(); private final ScaleGestureDetector scale; private final android.view.GestureDetector gestures;
         private final Bitmap b; private float base = 1;
 
@@ -313,6 +422,7 @@ final class Media {
             });
             gestures = new android.view.GestureDetector(c, new android.view.GestureDetector.SimpleOnGestureListener() {
                 @Override public boolean onSingleTapConfirmed(MotionEvent e) { close.run(); return true; }
+                @Override public void onLongPress(MotionEvent e) { if (longPress != null) longPress.run(); }
                 @Override public boolean onDoubleTap(MotionEvent e) { if (current() > base * 1.5f) fit(); else zoom(2.5f, e.getX(), e.getY()); return true; }
                 @Override public boolean onScroll(MotionEvent a, MotionEvent e, float dx, float dy) { m.postTranslate(-dx, -dy); setImageMatrix(m); return true; }
             });

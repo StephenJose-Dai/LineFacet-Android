@@ -33,7 +33,7 @@ public final class MainActivity extends Activity {
         for(String kind:TONES)if(("tone_"+kind).equals(key))markToneSelection(kind);else if(("tones_"+kind).equals(key))populateTones(kind);
     };private static final String[] TONES={ToneLibrary.RING,ToneLibrary.SMS,ToneLibrary.WAIT};
     /** Request codes: the position in TONES is added. ONE_ codes import a sound for the contact being edited. */
-    private static final int IMPORT_TONE=40,SYSTEM_TONE=50,ONE_TONE=60,PICK_PHOTO=70,PICK_FILE=71;
+    private static final int IMPORT_TONE=40,SYSTEM_TONE=50,ONE_TONE=60,PICK_PHOTO=70,PICK_FILE=71,TAKE_PHOTO=72;
     private String pendingMessageId="";private String pendingMessageText="";private long pendingMessageAt;
     private final String[] labels={"拨号","通话","短信","联系人","设置","更多"};
     int dp(float x){return (int)(getResources().getDisplayMetrics().density*x+.5f);}private int match=-1,wrap=-2;
@@ -291,7 +291,7 @@ public final class MainActivity extends Activity {
         if(checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED){send("answer",true);return;}
         pendingCamera=()->send("answer",true);pendingCameraDeny=()->send("answer",false);requestPermissions(new String[]{Manifest.permission.CAMERA},14);
     }
-    private void refresh(){if(mayUse()!=located){build();return;}if(!located)return;checkUpgrade();if(signedOut())return;videoRequest();syncGroups();if(SignIn.active(this)!=signedIn){page=0;build();return;}if(!signedIn){syncLogin();return;}loginTried=false;loginProblem="";if(status==null)return;checkMessageResult();dialWaiting();offerUdp();String s=state();if(preview!=null&&CallIsland.visibleFor(s))stopPreview();boolean showIsland=CallIsland.visibleFor(s)&&prefs.getBoolean("call_island",true);island.setVisibility(showIsland?View.VISIBLE:View.GONE);status.setVisibility(showIsland?View.GONE:View.VISIBLE);if(showIsland)island.update(snap());status.setText(label(s));if(!s.equals(lastState)){boolean was=CallIsland.visibleFor(lastState),now=CallIsland.visibleFor(s);if(s.equals("active"))sendCameraState();if(now&&!was&&!lastState.isEmpty()){callHidden=false;CallScreen.reset();callPhoto=null;}if(was&&!now){callHidden=false;callPhoto=null;backdrop.set(null);Backdrops.prepare(this);String why=snap().optString("detail");if(visible&&!why.startsWith("已取消")&&(why.contains("失败")||why.contains("中断")||why.contains("未确认"))&&!why.contains("要求使用 UDP")){if(Numbers.emergency(lastPeer))offerPhone(Numbers.key(lastPeer),why);else if(!why.contains("呼叫失败"))toast(why);}}if(now!=was)overLockScreen(now);lastState=s;setVolumeControlStream(s.equals("active")||s.equals("dialing")?android.media.AudioManager.STREAM_VOICE_CALL:s.equals("ringing")?android.media.AudioManager.STREAM_RING:android.media.AudioManager.STREAM_MUSIC);}
+    private void refresh(){if(mayUse()!=located){build();return;}if(!located)return;checkUpgrade();if(signedOut())return;videoRequest();syncGroups();if(SignIn.active(this)!=signedIn){page=0;build();return;}if(!signedIn){syncLogin();return;}loginTried=false;loginProblem="";if(status==null)return;checkMessageResult();dialWaiting();offerUdp();if(visible)Locations.watch(this,snap());String s=state();if(preview!=null&&CallIsland.visibleFor(s))stopPreview();boolean showIsland=CallIsland.visibleFor(s)&&prefs.getBoolean("call_island",true);island.setVisibility(showIsland?View.VISIBLE:View.GONE);status.setVisibility(showIsland?View.GONE:View.VISIBLE);if(showIsland)island.update(snap());status.setText(label(s));if(!s.equals(lastState)){boolean was=CallIsland.visibleFor(lastState),now=CallIsland.visibleFor(s);if(s.equals("active"))sendCameraState();if(now&&!was&&!lastState.isEmpty()){callHidden=false;CallScreen.reset();callPhoto=null;}if(was&&!now){callHidden=false;callPhoto=null;backdrop.set(null);Backdrops.prepare(this);String why=snap().optString("detail");if(visible&&!why.startsWith("已取消")&&(why.contains("失败")||why.contains("中断")||why.contains("未确认"))&&!why.contains("要求使用 UDP")){if(Numbers.emergency(lastPeer))offerPhone(Numbers.key(lastPeer),why);else if(!why.contains("呼叫失败"))toast(why);}}if(now!=was)overLockScreen(now);lastState=s;setVolumeControlStream(s.equals("active")||s.equals("dialing")?android.media.AudioManager.STREAM_VOICE_CALL:s.equals("ringing")?android.media.AudioManager.STREAM_RING:android.media.AudioManager.STREAM_MUSIC);}
         if(page==0&&callCard!=null){boolean active=s.equals("active");updateNumber();boolean busy=active||s.equals("dialing")||s.equals("ringing");callButton.setText(s.equals("ringing")?"☎  来电":"☎  拨打");callButton.setEnabled(!busy||s.equals("ringing"));callButton.setAlpha(callButton.isEnabled()?1:.5f);hang.setVisibility(busy&&!s.equals("ringing")?View.VISIBLE:View.GONE);callCard.setVisibility(busy?View.VISIBLE:View.GONE);if(videoButton!=null)videoButton.setVisibility(!busy&&snap().optBoolean("video_allowed")?View.VISIBLE:View.GONE);if(conferenceButton!=null)conferenceButton.setVisibility(!busy&&Conference.offered(snap())?View.VISIBLE:View.GONE);}
         syncCallScreen(s);if(s.equals("ready")&&visible&&located&&!guideShown&&!GuideActivity.seen(this)){guideShown=true;startActivity(new Intent(this,GuideActivity.class));}else if(s.equals("ready"))suggestBackground();
         String sig=page+":"+BrandIcons.version+":"+snap().opt("other_call")+":"+arr("calls").toString()+":"+arr("messages").toString()+":"+(page==ABOUT?AppLog.version:0);if(!sig.equals(lastRender)){lastRender=sig;if(page==0&&detailPane!=null)dialTop();else if(records!=null)records.reload();else if(chat!=null)chat.reload();else if(page==ABOUT&&dynamic!=null){dynamic.removeAllViews();java.util.List<String> logs=AppLog.recent();if(logs.isEmpty())add(dynamic,txt("暂无日志",12,SECOND,false),match,wrap);for(String line:logs.subList(Math.max(0,logs.size()-60),logs.size()))add(dynamic,txt(line,12,SECOND,false),match,wrap);}}}
@@ -441,7 +441,26 @@ public final class MainActivity extends Activity {
     }
     private void recent(LinearLayout out,JSONArray a,boolean messages,int limit){LinearLayout c=card();add(c,txt(messages?"短信记录":"通话记录",19,INK,true),match,wrap);if(a.length()==0)add(c,txt("暂无记录",14,SECOND,false),match,48);for(int i=0;i<Math.min(a.length(),limit);i++){JSONObject o=a.optJSONObject(i);if(o==null)continue;String target=o.optString("target"),src=o.optString("source"),dir=o.optString("direction");String peer=messages?(dir.contains("入")||dir.equals("inbound")?src:target):target;LinearLayout entry=column();entry.setPadding(dp(7),dp(10),dp(7),dp(10));entry.setBackground(bg(i%2==0?0xfff0f1fc:WHITE,15));LinearLayout top=row();Avatars.Badge face=new Avatars.Badge(this);face.show(Avatars.of(this,peer));add(top,face,34,34);gap(top,9);top.addView(txt((messages?"":dir+"  ")+Contacts.nameOrNumber(this,peer),16,INK,true),new LinearLayout.LayoutParams(0,wrap,1));add(entry,top,match,wrap);if(messages){boolean incoming=dir.contains("入")||dir.equals("inbound");TextView bubble=txt(o.optString("text"),15,INK,false);bubble.setPadding(dp(10),dp(7),dp(10),dp(7));bubble.setBackground(bg(incoming?0xffe9eaf3:0xffe0ddff,16));bubble.setTextIsSelectable(true);LinearLayout.LayoutParams bp=new LinearLayout.LayoutParams(wrap,wrap);bp.gravity=incoming?Gravity.START:Gravity.END;entry.addView(bubble,bp);}if(!messages&&!Contacts.label(this,peer).isEmpty())add(entry,txt(CallScreen.shortNumber(peer),14,SECOND,false),match,wrap);add(entry,txt(Records.time(o)+" · "+o.optString("state").replace("（非送达证明）","")+(messages?"":" · "+o.optInt("duration")+" 秒"),12,SECOND,false),match,wrap);entry.setOnClickListener(v->{if(messages)writeTo(peer);else callOptions(o);});gap(c,4);add(c,entry,match,wrap);}add(out,c,match,wrap);}
     interface Menu {void add(String name,Runnable run);}
-    void menu(String title,java.util.function.Consumer<Menu> fill){java.util.List<String> names=new java.util.ArrayList<>();java.util.List<Runnable> runs=new java.util.ArrayList<>();fill.accept((n,r)->{names.add(Lang.L(n));runs.add(r);});new AlertDialog.Builder(this).setTitle(Lang.L(title)).setItems(names.toArray(new String[0]),(d,w)->runs.get(w).run()).show();}
+    /** Every pop-up menu of the app: a card at the bottom with capsule buttons (like WeChat's action sheet);
+     *  destructive entries in red, 取消 apart at the end. */
+    void menu(String title,java.util.function.Consumer<Menu> fill){
+        java.util.List<String> names=new java.util.ArrayList<>();java.util.List<Runnable> runs=new java.util.ArrayList<>();fill.accept((n,r)->{names.add(Lang.L(n));runs.add(r);});
+        if(names.isEmpty())return;
+        android.app.Dialog d=new android.app.Dialog(this);d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        LinearLayout card=column();card.setBackground(bg(0xfff6f7fc,26));card.setPadding(dp(14),dp(12),dp(14),dp(14));card.setClipToOutline(true);
+        if(title!=null&&!title.isEmpty()){TextView t=txt(title,13,SECOND,false);t.setGravity(Gravity.CENTER);t.setSingleLine();t.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);t.setPadding(dp(8),dp(2),dp(8),dp(10));add(card,t,match,wrap);}
+        ScrollView sv=new ScrollView(this);LinearLayout list=column();
+        for(int i=0;i<names.size();i++){final Runnable r=runs.get(i);String n=names.get(i);boolean danger=n.matches(".*(删除|移除|撤回|退出|解散|拦截|黑名单).*")&&!n.contains("移出黑名单");
+            TextView b=action(n,danger?RED:INK,Color.WHITE,()->{d.dismiss();r.run();});b.setTextSize(16);b.setBackground(bg(Color.WHITE,24));
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(match,dp(48));lp.topMargin=i==0?0:dp(8);list.addView(b,lp);}
+        sv.addView(list);add(card,sv,match,wrap);
+        TextView cancel=action("取消",SECOND,0xffe9eaf5,d::dismiss);cancel.setTextSize(16);cancel.setBackground(bg(0xffe9eaf5,24));LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(match,dp(48));cp.topMargin=dp(14);card.addView(cancel,cp);
+        FrameLayout root=new FrameLayout(this);root.setPadding(dp(10),0,dp(10),dp(10));root.addView(card,new FrameLayout.LayoutParams(match,wrap,Gravity.BOTTOM));
+        d.setContentView(root);android.view.Window w=d.getWindow();
+        if(w!=null){w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));w.setLayout(match,wrap);w.setGravity(Gravity.BOTTOM);w.setDimAmount(.35f);}
+        int h=getResources().getDisplayMetrics().heightPixels;sv.post(()->{if(sv.getHeight()>h*0.6){sv.getLayoutParams().height=(int)(h*0.6);sv.requestLayout();}});
+        d.show();
+    }
     private void reloadRecords(){if(records!=null)records.reload();if(chat!=null)chat.reload();lastRender="";refresh();}
     private void addressMenu(Menu m,String peer){JSONObject known=Contacts.find(this,peer);if(known==null&&!Numbers.hidden(peer)){m.add("新建联系人",()->editContact(null,CallScreen.shortNumber(peer)));m.add("添加到联系人",()->addToContact(CallScreen.shortNumber(peer)));}else if(known!=null)m.add("编辑联系人",()->editContact(known,""));
         if(Numbers.hidden(peer))return;if(Blocker.listed(this,peer))m.add("移出黑名单",()->{Blocker.remove(this,Blocker.NUMBERS,Numbers.key(peer));toast("已移出黑名单");});else m.add("加入黑名单",()->block(peer));}
@@ -489,11 +508,13 @@ public final class MainActivity extends Activity {
     /** Server doc 文件短信 §4: the attachment shows in the conversation at once ("正在上传", local preview), the
      *  upload runs, then the file message goes out ({"id":..} or {"id":..,"voice":true}). A failed upload keeps
      *  the bubble with the reason and 重新发送. */
-    void sendAttachment(String peer,String name,String mime,byte[] data,int voiceSecs,String again){
+    void sendAttachment(String peer,String name,String mime0,byte[] data,int voiceSecs,String again){
         if(PhoneService.instance==null){toast("未连接服务器，暂时不能发送");return;}
         final FileSms client=fileClient();if(client==null){toast("当前账户暂不支持文件短信");return;}
         final boolean voice=voiceSecs>0;final String tag=again!=null?again:Media.newTag();
-        final String kind=voice||mime.startsWith("audio/")?"audio":mime.startsWith("image/")?"image":mime.startsWith("video/")?"video":"file";
+        // the kind from the file's content (a video with a generic or missing mime type is still a video)
+        final String[] km=voice?new String[]{"audio",mime0}:MediaKind.forSending(name,mime0==null?"":mime0,data);
+        final String kind=km[0],mime=km[1];
         if(again==null){
             Media.keepSent(this,tag,data);
             try{JSONObject m=new JSONObject().put("name",name).put("kind",kind).put("mime",mime).put("size",data.length);if(voice)m.put("voice",true).put("duration",voiceSecs);cmd("file_begin",peer,tag,m.toString());}catch(Exception ignore){}
@@ -524,10 +545,11 @@ public final class MainActivity extends Activity {
         sendAttachment(peer,Media.voiceName(secs),"audio/wav",wav,Math.max(1,secs),null);
     }
     void fileOptions(JSONObject o){
-        JSONObject f=o.optJSONObject("file");if(f==null)return;final String id=f.optString("id"),nm=f.optString("name"),kind=f.optString("kind");
+        JSONObject f=o.optJSONObject("file");if(f==null)return;final String id=f.optString("id"),nm=f.optString("name"),kind=Media.kindOf(this,f);
         menu(Media.isVoice(f)?"语音消息":kind.equals("image")?"图片":kind.equals("video")?"视频":nm.isEmpty()?"文件":nm,m->{
             m.add("下载",()->Media.download(this,id,nm));m.add("另存为…",()->Media.saveAs(this,id,nm));
             if(kind.equals("image"))m.add("收藏为表情",()->favoriteImage(id));
+            if(!Media.isVoice(f))m.add(kind.equals("video")?"播放":kind.equals("audio")?"播放":kind.equals("image")?"查看":"打开",()->Media.openAuto(this,id,nm,null,this::reloadRecords));
             if(id.matches("[0-9a-f]{32}")&&hasFileService())m.add("转发给分机…",()->forwardFile(f));
             m.add("删除…",()->RecordList.delete(this,RecordList.MESSAGES,java.util.Collections.singletonList(o.optString("id")),()->{},this::reloadRecords));});
     }
@@ -712,6 +734,37 @@ public final class MainActivity extends Activity {
             final boolean res=ok;numbersCache.put(key,res);numbersPending.remove(key);
             runOnUiThread(()->{if(!isDestroyed()&&res!=provisional&&page==CHAT&&chat!=null)build();});
         },"linefacet-numbers").start();
+    }
+    /** 位置: send where I am now, or share it live (filled in by Locations). */
+    /** Live location sharing (Locations): start / update / stop to one extension. */
+    void liveLocation(String peer,String op,double lat,double lon,double acc,String session){if(PhoneService.instance!=null)send("live_location",peer,op,lat,lon,acc,session);}
+    /** 相册: pictures and videos from the gallery (the system photo picker where there is one). */
+    void pickMedia(String peer){
+        if(!(state().equals("ready")||busyCall())||PhoneService.instance==null){toast("未连接服务器，暂时不能发送");return;}
+        if(fileClient()==null){toast("当前账户暂不支持文件短信");return;}
+        filePeer=peer;
+        try{
+            Intent i=Build.VERSION.SDK_INT>=33?new Intent(android.provider.MediaStore.ACTION_PICK_IMAGES):new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"image/*","video/*"});
+            startActivityForResult(i,PICK_FILE);
+        }catch(Exception e){try{startActivityForResult(new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"),PICK_FILE);}catch(Exception e2){toast("没有可用的相册");}}
+    }
+    /** 拍摄: the camera app takes a photo into our one capture file, which is then sent like a picked picture. */
+    void takePhoto(String peer){
+        if(!(state().equals("ready")||busyCall())||PhoneService.instance==null){toast("未连接服务器，暂时不能发送");return;}
+        if(fileClient()==null){toast("当前账户暂不支持文件短信");return;}
+        filePeer=peer;java.io.File f=CaptureProvider.file(this);f.delete();
+        android.net.Uri out=CaptureProvider.uri(this);
+        Intent i=new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE).putExtra(android.provider.MediaStore.EXTRA_OUTPUT,out).addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION|Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        i.setClipData(android.content.ClipData.newRawUri("photo",out));
+        try{startActivityForResult(i,TAKE_PHOTO);}catch(Exception e){toast("没有可用的相机应用");}
+    }
+    private void sendCapturedPhoto(){
+        java.io.File f=CaptureProvider.file(this);final String peer=filePeer;filePeer="";if(!f.isFile()||f.length()==0||peer.isEmpty()){toast("没有拍到照片");return;}
+        final String name="IMG_"+new java.text.SimpleDateFormat("yyyyMMdd_HHmmss",java.util.Locale.ROOT).format(new java.util.Date())+".jpg";
+        new Thread(()->{try{
+            byte[] img=MediaPrep.image(MainActivity.this,android.net.Uri.fromFile(f));if(img==null)img=readAll(android.net.Uri.fromFile(f));final byte[] data=img;f.delete();
+            runOnUiThread(()->{if(!isDestroyed())sendAttachment(peer,name,"image/jpeg",data,0,null);});
+        }catch(Exception|OutOfMemoryError e){runOnUiThread(()->toast("照片读取失败"));}},"linefacet-photo").start();
     }
     /** Pick any file and send it to an extension. */
     void sendFile(String peer){
@@ -990,7 +1043,7 @@ public final class MainActivity extends Activity {
     }
     private void pickSystemTone(String kind){stopPreview();boolean ring=ToneLibrary.RING.equals(kind);Intent i=new Intent(android.media.RingtoneManager.ACTION_RINGTONE_PICKER).putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TYPE,ring?android.media.RingtoneManager.TYPE_RINGTONE:android.media.RingtoneManager.TYPE_NOTIFICATION).putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT,true).putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT,true);try{startActivityForResult(i,SYSTEM_TONE+java.util.Arrays.asList(TONES).indexOf(kind));}catch(Exception e){toast("系统铃声选择器不可用，可通过导入选取音频");}}
     private void pickAudio(String kind,int request){stopPreview();Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"audio/*","application/ogg","application/x-ogg","application/octet-stream"});try{startActivityForResult(i,request+java.util.Arrays.asList(TONES).indexOf(kind));}catch(Exception e){toast("没有可用的音频文件选择器");}}
-    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(result!=RESULT_OK||data==null)return;if(request==EXPORT_RECORDING){File f=new File(exportPath);if(data.getData()!=null&&!exportPath.isEmpty())writeExport(data.getData(),"录音",out->Recordings.export(f,out));return;}if(request==EXPORT_LOG){if(data.getData()!=null)writeExport(data.getData(),"日志",out->out.write(AppLog.export()));return;}if(request==PICK_PHOTO){if(data.getData()!=null)cropPhoto(data.getData());return;}if(request==PICK_FILE){if(data.getData()!=null)uploadAndSend(data.getData());return;}if(request==EXPORT_FILE){final java.io.File src=pendingDownload;pendingDownload=null;if(data.getData()!=null&&src!=null)writeExport(data.getData(),"文件",out->{try(java.io.InputStream in=new java.io.FileInputStream(src)){byte[] b=new byte[65536];int n;while((n=in.read(b))>0)out.write(b,0,n);}src.delete();});return;}int group=request/10*10;if(request%10>=TONES.length||group!=IMPORT_TONE&&group!=SYSTEM_TONE&&group!=ONE_TONE)return;boolean system=group==SYSTEM_TONE,one=group==ONE_TONE;String kind=TONES[request%10];android.net.Uri uri=system?data.getParcelableExtra(android.media.RingtoneManager.EXTRA_RINGTONE_PICKED_URI):data.getData();if(system&&(uri==null||android.media.RingtoneManager.isDefault(uri))){prefs.edit().putString("tone_"+kind,uri==null?"silent":"system").apply();markToneSelection(kind);return;}if(uri==null)return;toast("正在导入音频");new Thread(()->{try{String added=ToneLibrary.importAudio(getApplicationContext(),kind,uri,!one);runOnUiThread(()->{if(isDestroyed())return;if(one){if(toneTarget!=null){toneTarget.accept(added);toast("已添加，保存联系人后生效");}else toast("已添加到铃声列表，请重新选择");return;}markToneSelection(kind);toast("导入成功，已设为当前声音");});}catch(Exception e){runOnUiThread(()->{if(!isDestroyed())toast("导入失败："+e.getMessage());});}},"linefacet-tone-import").start();}
+    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==TAKE_PHOTO){if(result==RESULT_OK)sendCapturedPhoto();return;}if(result!=RESULT_OK||data==null)return;if(request==EXPORT_RECORDING){File f=new File(exportPath);if(data.getData()!=null&&!exportPath.isEmpty())writeExport(data.getData(),"录音",out->Recordings.export(f,out));return;}if(request==EXPORT_LOG){if(data.getData()!=null)writeExport(data.getData(),"日志",out->out.write(AppLog.export()));return;}if(request==PICK_PHOTO){if(data.getData()!=null)cropPhoto(data.getData());return;}if(request==PICK_FILE){if(data.getData()!=null)uploadAndSend(data.getData());return;}if(request==EXPORT_FILE){final java.io.File src=pendingDownload;pendingDownload=null;if(data.getData()!=null&&src!=null)writeExport(data.getData(),"文件",out->{try(java.io.InputStream in=new java.io.FileInputStream(src)){byte[] b=new byte[65536];int n;while((n=in.read(b))>0)out.write(b,0,n);}src.delete();});return;}int group=request/10*10;if(request%10>=TONES.length||group!=IMPORT_TONE&&group!=SYSTEM_TONE&&group!=ONE_TONE)return;boolean system=group==SYSTEM_TONE,one=group==ONE_TONE;String kind=TONES[request%10];android.net.Uri uri=system?data.getParcelableExtra(android.media.RingtoneManager.EXTRA_RINGTONE_PICKED_URI):data.getData();if(system&&(uri==null||android.media.RingtoneManager.isDefault(uri))){prefs.edit().putString("tone_"+kind,uri==null?"silent":"system").apply();markToneSelection(kind);return;}if(uri==null)return;toast("正在导入音频");new Thread(()->{try{String added=ToneLibrary.importAudio(getApplicationContext(),kind,uri,!one);runOnUiThread(()->{if(isDestroyed())return;if(one){if(toneTarget!=null){toneTarget.accept(added);toast("已添加，保存联系人后生效");}else toast("已添加到铃声列表，请重新选择");return;}markToneSelection(kind);toast("导入成功，已设为当前声音");});}catch(Exception e){runOnUiThread(()->{if(!isDestroyed())toast("导入失败："+e.getMessage());});}},"linefacet-tone-import").start();}
     private void requestOverlay(){try{startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,android.net.Uri.parse("package:"+getPackageName())));}catch(Exception e){toast("请在系统设置中手动授权悬浮窗");}}
     private void requestStart(){if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},7);return;}if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED&&!prefs.getBoolean("notificationAsked",false)){prefs.edit().putBoolean("notificationAsked",true).apply();requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},8);return;}if(Build.VERSION.SDK_INT<29&&checkSelfPermission(Manifest.permission.READ_PHONE_STATE)!=PackageManager.PERMISSION_GRANTED&&!prefs.getBoolean("phoneAsked",false)){prefs.edit().putBoolean("phoneAsked",true).apply();requestPermissions(new String[]{Manifest.permission.READ_PHONE_STATE},12);return;}startPhone();}
     private void startPhone(){if(pending==null)return;loginProblem="";loginTried=true;loginAt=SystemClock.elapsedRealtime();if(PhoneService.ending()){syncLogin();timer.postDelayed(this::startPhone,300);return;}SignIn.set(this,false);Intent i=new Intent(this,PhoneService.class).putExtra("config",pending.toString());pending=null;if(Build.VERSION.SDK_INT>=26)startForegroundService(i);else startService(i);refresh();}

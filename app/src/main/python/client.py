@@ -249,7 +249,7 @@ REGISTER_EVERY=45   # also notices a server that restarted quickly and forgot th
 
 class Phone(threading.Thread):
     def __init__(self,history,events,backend=None):
-        super().__init__(daemon=True);self.history=history;self.events=events;self.backend=backend;self.commands=queue.Queue();self.client=None;self.media=None;self.state='offline';self.call=None;self.recording=None;self.started_at=None;self.config={};self.stop_requested=threading.Event();self.cancel_requested=threading.Event();self.action_lock=threading.Lock();self.last_quality=0;self.last_media_error=None;self.want_mute=False;self.want_record=None;self.network_changed=False;self.last_keepalive=0;self.probing=True;self.unanswered=False;self.location_refused=None;self.early=None;self.ringing_at=None;self.rules={};history.refuse_text=lambda sender,body:blocking.text(self.rules,sender,body);history.warn=lambda s:self.log(s,'error');self.video=None;self.videolink=None;self.incoming_video=False;self.camera_ok=False;self.video_live=False;self.upgrade=None;self.call_target='';self.current_conference=None;self.signed_out='';self.seen_messages=[];self.video_asked=False;self.group_gaps={};self.group_refresh=set();self.purge_files=[];self.video_waiting=False;self.number_kinds={};self.reset_probe()
+        super().__init__(daemon=True);self.history=history;self.events=events;self.backend=backend;self.commands=queue.Queue();self.client=None;self.media=None;self.state='offline';self.call=None;self.recording=None;self.started_at=None;self.config={};self.stop_requested=threading.Event();self.cancel_requested=threading.Event();self.action_lock=threading.Lock();self.last_quality=0;self.last_media_error=None;self.want_mute=False;self.want_record=None;self.network_changed=False;self.last_keepalive=0;self.probing=True;self.unanswered=False;self.location_refused=None;self.early=None;self.ringing_at=None;self.rules={};history.refuse_text=lambda sender,body:blocking.text(self.rules,sender,body);history.warn=lambda s:self.log(s,'error');self.video=None;self.videolink=None;self.incoming_video=False;self.camera_ok=False;self.video_live=False;self.upgrade=None;self.call_target='';self.current_conference=None;self.signed_out='';self.seen_messages=[];self.video_asked=False;self.group_gaps={};self.group_refresh=set();self.purge_files=[];self.video_waiting=False;self.number_kinds={};self.live_in={};self.live_error=None;self.reset_probe()
     def emit(self,kind,*args): self.events.put((kind,args))
     def log(self,s,level='info'):self.emit('log',level,str(s))
     def trace(self,arrow,data):
@@ -301,7 +301,7 @@ class Phone(threading.Thread):
         self.disconnect();self.config=cfg.copy();self.rules=cfg.get('block') or self.rules;self.status('registering','正在注册')
         try:
             self.client=SipClient(cfg['host'],cfg['port'],cfg['user'],cfg['password'],domain=cfg['domain'],transport=cfg['transport'],tls_ca=cfg.get('ca') or None,payloads=(0,8),timeout=5,media_advertise_host=cfg.get('media_host',''),media_advertise_port=cfg.get('media_port',0),secure_media=cfg.get('secure',False))
-            self.signed_out='';self.client.seen_messages=self.seen_messages;self.client.login_id=cfg.get('login_id','');self.client.group_sink=self._group_in
+            self.signed_out='';self.client.seen_messages=self.seen_messages;self.client.login_id=cfg.get('login_id','');self.client.group_sink=self._group_in;self.client.location_sink=self._location_in
             self.client.communication_archive=self.history;self.client.trace=self.trace;self.client.device=cfg.get('device','');self.client.network=cfg.get('network','');self.client.location=cfg.get('location','')
             self.client.video_port_cb=self._add_video_port   # lets the engine accept a mid-call add-video re-INVITE
             result=self.client.register(120);self.upgrade=None;self.probing=True;self.unanswered=False;self.reset_probe();self.status('ready',f"已注册 · {cfg['user']} · {cfg['transport']} · SIP {result['status']}");self.log('REGISTER 成功');self.group_sync_due=True
@@ -655,6 +655,30 @@ class Phone(threading.Thread):
         if t:fields['time']=t
         if row:self.history.update(row,**fields);return row
         return self.history.put('message',**fields)
+    # ---- live location sharing (docs/server/实时位置共享.md) ----
+    def live_location(self,peer,op,lat=0.0,lon=0.0,acc=0.0,session=''):
+        """Our position to one extension: start, then update every few seconds, then stop."""
+        if not self.client or not self.client.registered:raise RuntimeError('未连接服务器')
+        if op not in ('start','update','stop'):raise ValueError('op')
+        data={'v':1,'op':op,'session':str(session)[:64],'time':int(time.time())}
+        if op!='stop':data.update(lat=round(float(lat),6),lon=round(float(lon),6),acc=round(float(acc or 0),1))
+        status=self.client.send_location(str(peer),data)
+        if status in (405,415,501):
+            self.live_error={'peer':str(peer),'id':(self.live_error or {}).get('id',0)+1,'text':'服务端暂不支持实时位置共享，请联系服务端开启'}
+        elif status in (404,480):
+            self.live_error={'peer':str(peer),'id':(self.live_error or {}).get('id',0)+1,'text':'对方当前不在线，位置暂时发不过去'}
+        elif status and status>=300 and op!='stop':
+            self.live_error={'peer':str(peer),'id':(self.live_error or {}).get('id',0)+1,'text':f'位置发送失败（{status}）'}
+        self.emit('refresh')
+    def _location_in(self,sender,d):
+        if d['op']=='stop':self.live_in.pop(str(sender),None)
+        else:self.live_in[str(sender)]=dict(d,at=time.time())
+        self.emit('refresh')
+    def live_rows(self):
+        """Who shares their position with us now; silent for 60 s = stopped."""
+        now=time.time()
+        for k in [k for k,v in self.live_in.items() if now-v['at']>60]:self.live_in.pop(k,None)
+        return {k:{'lat':v['lat'],'lon':v['lon'],'acc':v['acc'],'session':v['session'],'age':round(now-v['at'],1)} for k,v in self.live_in.items()}
     def _group_in(self,d,old=False):
         """A message of a group: from a member, from another of our devices (from = us), or from history."""
         me=self.config.get('user','');gid=d['group']
@@ -900,13 +924,17 @@ class Phone(threading.Thread):
                 else:self._begin_video(d)
                 self._was_recv=bool(d.get('remote_video_send'))
                 self.emit('detail','视频已开启' if d.get('remote_video_send') else '对方没有打开视频：对方能看到你，你看不到对方')
-            else:self._drop_video();self.emit('detail','对方未同意打开视频，继续语音通话')
+            else:
+                self._drop_video()
+                # no 180 came: the other side was never asked (old app, or it cannot do video now)
+                self.emit('detail','对方未同意打开视频，继续语音通话' if self.video_waiting else '对方的软件没有弹出视频请求（对方的版本较旧或当前不能视频），继续语音通话')
         except VideoCancelled:
             if not receiving:self._drop_video()
             self.emit('detail','已取消视频请求')
         except Exception as e:
             if not receiving:self._drop_video()
-            self.log(f'开启视频失败：{e}','warn');self.emit('detail','对方未同意打开视频，继续语音通话' if '对端未接受视频' in str(e) else '开启视频失败')
+            t=str(e);self.log(f'开启视频失败：{t}','warn')
+            self.emit('detail','对方当前的网络设置不支持视频，继续语音通话' if 'video unsupported' in t else '对方未同意打开视频，继续语音通话' if '对端未接受视频' in t and self.video_waiting else '对方的软件没有弹出视频请求，继续语音通话' if '对端未接受视频' in t else '开启视频失败')
         finally:
             self.video_waiting=False;self.emit('refresh')
     def video_answer(self,accept,request_id=None):

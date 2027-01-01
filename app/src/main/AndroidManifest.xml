@@ -46,5 +46,6 @@
             <intent-filter><action android:name="android.app.action.DEVICE_ADMIN_ENABLED"/></intent-filter>
         </receiver>
         <provider android:name=".ApkProvider" android:authorities="${applicationId}.update" android:exported="false" android:grantUriPermissions="true" />
+        <provider android:name=".CaptureProvider" android:authorities="${applicationId}.capture" android:exported="false" android:grantUriPermissions="true" />
     </application>
 </manifest>

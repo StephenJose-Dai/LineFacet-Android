@@ -16,7 +16,12 @@ public final class H264Decoder {
     private volatile boolean closed;
     private Thread loop;
 
-    public H264Decoder(Surface surface) { this.surface = surface; }
+    /** The picture's real size, reported when the decoder knows it (main thread not guaranteed). */
+    public interface SizeListener { void size(int width, int height); }
+    private final SizeListener sizes;
+
+    public H264Decoder(Surface surface) { this(surface, null); }
+    public H264Decoder(Surface surface, SizeListener sizes) { this.surface = surface; this.sizes = sizes; }
 
     public void start() { closed = false; loop = new Thread(this::run, "lf-h264-dec"); loop.start(); }
 
@@ -26,6 +31,16 @@ public final class H264Decoder {
         if (t != null) try { t.join(600); } catch (InterruptedException ignored) {}
     }
 
+    private void report(MediaFormat f) {
+        if (sizes == null) return;
+        try {
+            int w = f.getInteger(MediaFormat.KEY_WIDTH), h = f.getInteger(MediaFormat.KEY_HEIGHT);
+            if (f.containsKey("crop-right") && f.containsKey("crop-left")) w = f.getInteger("crop-right") - f.getInteger("crop-left") + 1;
+            if (f.containsKey("crop-bottom") && f.containsKey("crop-top")) h = f.getInteger("crop-bottom") - f.getInteger("crop-top") + 1;
+            if (w > 0 && h > 0) sizes.size(w, h);
+        } catch (Exception ignored) {}
+    }
+
     private void run() {
         MediaCodec codec = null;
         try {
@@ -33,8 +48,8 @@ public final class H264Decoder {
             try { f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1); } catch (Exception ignored) {}
             codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
             codec.configure(f, surface, null, 0);
-            // Fill the whole surface and crop the overflow, keeping the aspect ratio, instead of letterboxing
-            // (otherwise a portrait screen showing a differently-shaped frame leaves the background on the sides).
+            // The surface is sized to the picture's shape by the call screen (cover or whole picture), so scale
+            // to fit it; until the size is known this keeps the shape too.
             try { codec.setVideoScalingMode(MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING); } catch (Exception ignored) {}
             codec.start();
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
@@ -49,7 +64,11 @@ public final class H264Decoder {
                     // no free input buffer: drop this unit, a keyframe will recover
                 }
                 int o = codec.dequeueOutputBuffer(info, au != null ? 0 : 10_000);
-                while (o >= 0) { codec.releaseOutputBuffer(o, true); o = codec.dequeueOutputBuffer(info, 0); }
+                while (o >= 0 || o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) report(codec.getOutputFormat());
+                    else codec.releaseOutputBuffer(o, true);
+                    o = codec.dequeueOutputBuffer(info, 0);
+                }
             }
         } catch (Exception e) {
             if (!closed) AppLog.w("视频解码失败", e);

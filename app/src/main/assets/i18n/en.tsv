@@ -40,6 +40,43 @@
 贷款	Loan
 李	Li
 来电…	Incoming call…
+位置	Location
+发送位置	Send location
+共享实时位置	Share live location
+我的位置	My location
+[位置] 	[Location] 
+[位置]	[Location]
+^\\[位置]\\s*	
+位置：	Location: 
+，点一下打开地图	, tap to open the map
+没有可以打开地图的应用	No app can open maps
+请先允许定位权限	Please allow location access first
+请先打开手机定位	Please turn on location first
+[0-9\\-号]*	
+无法查询地址：	Can’t look up the address: 
+[0-9]{5,6}|中国	
+无法联网查询地址：	
+关闭	Close
+正在定位…	Locating…
+回到我的位置	Back to my location
+发送	Send
+正在查询地址…	
+地图上选定的位置	Location picked on the map
+无法确定当前位置	Cannot find your current location
+可以拖动地图，选一个位置发送	Drag the map to pick a location to send
+ 正在和你共享实时位置	 is sharing a live location with you
+查看并共享我的位置	View and share my location
+已经在和 	Already sharing with 
+ 共享位置	 location sharing
+与 	Sharing live location with 
+ 共享实时位置	 
+看全部	
+结束共享	Stop sharing
+没有定位权限	No location permission
+对方正在共享 · 我的位置每 5 秒更新	They are sharing · mine updates every 5 s
+我的位置每 5 秒更新 · 等待对方加入	Mine updates every 5 s · waiting for them to join
+已结束位置共享	Location sharing ended
+© 高德地图	© AMap
 管理	Manage
 搜索姓名、号码或日期	Search name, number or date
 搜索姓名、号码或内容	Search name, number or content
@@ -84,7 +121,6 @@
 无法读取保存的账户：	Couldn’t read the saved account: 
 系统暂不允许后台启动：	The system won’t allow background start right now: 
 LineFacet 使用条款与隐私说明	LineFacet Terms of Use & Privacy Notice
-关闭	Close
 不同意并退出	Decline and exit
 同意并继续	Agree and continue
 读取记录失败	Failed to read records
@@ -210,8 +246,9 @@ SIP 未启动	SIP not started
 删除整个会话…	Delete entire conversation…
 短信记录	Message history
 通话记录	Call history
-编辑联系人	Edit contact
+.*(删除|移除|撤回|退出|解散|拦截|黑名单).*	
 移出黑名单	Unblock
+编辑联系人	Edit contact
 已移出黑名单	Unblocked
 加入黑名单	Block
 拦截 	Block 
@@ -244,10 +281,12 @@ SIP 未启动	SIP not started
 下载	Download
 另存为…	Save as…
 收藏为表情	Add to stickers
+播放	Play
+查看	View
+打开	Open
 转发给分机…	Forward to an extension…
 分机号	Extension
 转发给分机	Forward to an extension
-发送	Send
 只能转发给分机号码	Files can only be forwarded to extensions
 已转发	Forwarded
 没有可用的保存位置	Nowhere to save it
@@ -313,6 +352,10 @@ SIP 未启动	SIP not started
 ”中	”
 头像保存失败：	Couldn’t save photo: 
 没有可用的图片选择器	No image picker available
+没有可用的相册	No gallery app available
+没有可用的相机应用	
+没有拍到照片	
+照片读取失败	
 没有可用的文件选择器	No file picker available
 正在压缩视频…	Compressing the video…
 文件过大，最多 	File too large; max 
@@ -634,23 +677,28 @@ AMR · 最小，约 0.1 MB/分钟	AMR · smallest, ~0.1 MB/min
 音频输出初始化失败	Audio output initialization failed
 视频解码失败	Video decode failed
 返回	Back
+按住 说话	Hold to talk
+按住说话，松开发送，上滑取消	Hold to talk, release to send, slide up to cancel
 表情	Emoji
-收藏的表情	Favorites
-发送图片、录音、视频等文件	Send images, recordings, videos and other files
+更多：相册、拍摄、文件、位置	More: gallery, camera, file, location
 最多 	Max 
  字，已超出 	 chars, over by 
  字	 chars
+键盘	
+没有麦克风权限，无法录制语音	No microphone permission, can't record
+通话中不能录制语音	Can't record voice during a call
+麦克风无法使用	The microphone can't be used
+松开手指，取消发送	Release to cancel
+松开 发送	Release to send
+说话时间太短	Too short
+收藏的表情	Favorites
+长按收到的图片，选“收藏为表情”，就会出现在这里	Hold a received picture and choose "Save as sticker" to add it here
+相册	Gallery
+拍摄	Camera
 回复 	Reply to 
 正在回复 	Replying to 
 ，点一下取消	, tap to cancel
 所有人	everyone
-没有麦克风权限，无法录制语音	No microphone permission, can't record
-通话中不能录制语音	Can't record voice during a call
-麦克风无法使用	The microphone can't be used
-正在录音	Recording
-说话时间太短	Too short
-长按收到的图片即可收藏为表情	Long-press a received image to save it as a sticker
-移除这个收藏的表情？	Remove this saved sticker?
  字 · 按 	 chars · billed as 
  条计费	 messages
  · 免打扰	 · muted
@@ -794,8 +842,10 @@ SIP 引擎未启动	SIP engine not started
 发送的附件无法保存到本机	Couldn't keep a copy of the attachment
 正在加载…	Loading…
 加载失败	Couldn't load
+这个文件手机里打不开，可以长按选“下载”后用其他应用打开	This file cannot be opened here; hold it, choose "Download" and open it with another app
 无法显示这张图片	Can't show this picture
-无法播放这个视频	Can't play this video
+暂停	
+这个视频的格式手机播放不了，可以长按选“下载”后用其他应用打开	This video format cannot be played here; hold it, choose "Download" and open it with another app
 无法写入下载文件夹	Can't write to Downloads
 已下载到“下载/LineFacet”：	Saved to Download/LineFacet: 
 无法播放这条语音	Couldn't play this voice message
@@ -811,7 +861,6 @@ SIP 引擎未启动	SIP engine not started
 密钥不存在	The key doesn’t exist
 密钥删除失败：	Key deletion failed: 
 无法获取位置	Can’t get location
-无法查询地址：	Can’t look up the address: 
 正在确定您的位置…	Determining your location…
 您在：	You’re at: 
  附近\n	 nearby\n
@@ -1277,7 +1326,6 @@ x86（32 位）	x86 (32-bit)
 存储空间 ROM	Storage (ROM)
 运行日志	Logs
 导出	Export
-查看	View
 本软件由戴戴的Linux强力驱动\n版权和最终解释权归戴戴的Linux所有\n	This software is powered by Daidai’s Linux.\nCopyright and final interpretation rights belong to Daidai’s Linux.\n
 二维码	QR code
 已用 	Used 
@@ -1320,6 +1368,8 @@ REGISTER 成功
 呼叫失败：	Call failed: 
 （结束信令未确认）	
 已拒接	Rejected
+未连接服务器	
+服务端暂不支持实时位置共享，请联系服务端开启	The server does not support live location yet; ask the administrator to enable it
 服务端没有开启群组功能	The server has no group messaging
 未知的群组操作	Unknown group action
 通话按键 · SIP 	
@@ -1348,11 +1398,11 @@ REGISTER 成功
 呼叫已结束	Call ended
 挂断未确认：	
 未受理	Not accepted
+对方当前不在线，位置暂时发不过去	The other side is offline; your location cannot be delivered now
 消息太长，最多 	The message is too long; at most 
 通话质量 	
 视频已结束，继续语音通话	Video ended; the voice call goes on
 对方打开了视频	The other side turned on its video
-对方未同意打开视频，继续语音通话	The other side did not turn on video; the voice call goes on
 已取消视频请求	Video request withdrawn
 已切回语音	Switched back to voice
 会议最多 	Conferences allow at most 
@@ -1379,8 +1429,10 @@ REGISTER 成功
 上传失败：	Upload failed: 
 视频已开启	Video on
 对方没有打开视频：对方能看到你，你看不到对方	The other side did not turn on video: it can see you, you cannot see it
+对方未同意打开视频，继续语音通话	The other side did not turn on video; the voice call goes on
+对方的软件没有弹出视频请求（对方的版本较旧或当前不能视频），继续语音通话	The other side's app did not show the video request (older version or video unavailable); the call continues as voice
 开启视频失败：	
-开启视频失败	Couldn’t start video
+对方当前的网络设置不支持视频，继续语音通话	The other side's network settings do not allow video; the call continues as voice
 关闭视频失败：	Turning off video failed: 
 转为会议时挂断未确认：	
 自动重新注册成功	Re-registered automatically
@@ -1400,11 +1452,11 @@ REGISTER 成功
  · 语音地址 	
 媒体关闭异常：	Media close error: 
 录音关闭异常：	Recording close error: 
+位置发送失败（	Location not sent (
 未送达：	Not delivered: 
 群组资料读取失败：	Reading the group failed: 
 对方关闭了视频，对方仍能看到你	The other side turned off its video; it can still see you
 对方关闭了视频	The other side turned off its video
-对端未接受视频	The other side did not accept video
 已拒绝打开你的视频：对方看不到你，你能看到对方	You did not turn on your video: the other side cannot see you, you can see it
 没有摄像头权限：对方看不到你，你能看到对方	No camera permission: the other side cannot see you, you can see it
 群组同步失败：	Group sync failed: 
@@ -1417,10 +1469,12 @@ REGISTER 成功
 群组消息补齐失败：	Fetching missed group messages failed: 
 未知原因	unknown reason
 发送失败：	Sending failed: 
-未连接服务器	
+对方的软件没有弹出视频请求，继续语音通话	The other side's app did not show the video request; the call continues as voice
+开启视频失败	Couldn’t start video
 [图片]	[Picture]
 [视频]	[Video]
 [音频]	[Audio]
+对端未接受视频	The other side did not accept video
 正在处理	Processing
 对方振铃	Ringing the other party
 早期媒体	Early media

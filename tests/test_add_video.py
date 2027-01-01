@@ -185,6 +185,16 @@ class PeerAsksVideo(AddVideo):
         c._transaction=tx;c.dialog.pop('reinvite_ack',None)
         self.assertTrue(c.drop_video())
         self.assertIn(b'a=recvonly',captured['p'].split(b'm=video')[1]);self.assertTrue(c.dialog['video']);self.assertFalse(c.dialog['video_send'])
+    def test_asks_even_when_the_phones_encryption_settings_differ(self):
+        # this phone is set to SRTP, but the call's voice is plain RTP: the (plain) video request is still asked
+        c=self.client();c.secure_media=True;c.dialog.update(peer=('10.0.0.1',5060),local_tag='LOCAL',media_direction='sendrecv')
+        c.dialog['media'].update(host='10.0.0.2',port=41000,rtcp_port=41001,rtcp_host='10.0.0.2');c.local_host='10.0.0.9'
+        self.assertEqual(c._handle_reinvite(self.reinvite(),('10.0.0.1',5060),'k7',7,c.dialog),{'event':'video_request'})
+    def test_video_impossible_is_said_not_silently_declined(self):
+        c=self.client();c.ice_enabled=True;c.dialog.update(peer=('10.0.0.1',5060),local_tag='LOCAL',media_direction='sendrecv')
+        c.local_host='10.0.0.9'
+        self.assertIsNone(c._handle_reinvite(self.reinvite(),('10.0.0.1',5060),'k7',7,c.dialog))
+        last=c.sock.sent[-1][0];self.assertTrue(last.startswith(b'SIP/2.0 488'));self.assertIn(b'video unsupported',last)
     def test_nobody_sends_removes_video(self):
         c,req,ev=self.asked();c.answer_video_request(False,40002)
         self.assertEqual(self.again(c,'recvonly',8),{'event':'video_removed'})

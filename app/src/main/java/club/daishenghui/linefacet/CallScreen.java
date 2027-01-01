@@ -92,7 +92,8 @@ final class CallScreen extends LinearLayout {
         super(c);this.host=host;setOrientation(compact?HORIZONTAL:VERTICAL);setGravity(Gravity.CENTER);setClickable(true);
         // The photo reaches under the system bars; the controls stay between them.
         final int side=dp(16),edge=dp(compact?8:20);setPadding(side,edge,side,edge);
-        setOnApplyWindowInsetsListener((v,i)->{v.setPadding(side+i.getSystemWindowInsetLeft(),edge+i.getSystemWindowInsetTop(),side+i.getSystemWindowInsetRight(),edge+i.getSystemWindowInsetBottom());return i;});
+        setOnApplyWindowInsetsListener((v,i)->{insL=i.getSystemWindowInsetLeft();insT=i.getSystemWindowInsetTop();insR=i.getSystemWindowInsetRight();insB=i.getSystemWindowInsetBottom();padFor(side,edge);return i;});
+        padSide=side;padEdge=edge;
         info=new LinearLayout(c);info.setOrientation(VERTICAL);info.setGravity(Gravity.CENTER);
         name=text("",compact?26:32,Color.WHITE,true);name.setSingleLine();name.setEllipsize(android.text.TextUtils.TruncateAt.END);number=text("",16,SOFT,false);number.setSingleLine();number.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);status=text("",18,Color.WHITE,false);status.setPadding(0,dp(8),0,0);note=text("",13,SOFT,false);note.setPadding(0,dp(6),0,0);note.setMaxLines(3);
         int face=dp(compact?60:heightDp<600?64:104);avatar=new Avatars.Badge(c);LayoutParams ap=new LayoutParams(face,face);ap.bottomMargin=dp(compact||heightDp<600?8:16);info.addView(avatar,ap);
@@ -130,7 +131,7 @@ final class CallScreen extends LinearLayout {
             addView(info,new LayoutParams(width,0,1));addView(work,new LayoutParams(width,-2));
         }
         // Video overlay: hidden until a video call is active; fills the screen while the audio UI is hidden.
-        videoLayer=new FrameLayout(c);videoLayer.setVisibility(GONE);videoLayer.setBackgroundColor(0xff000000);
+        videoLayer=new FrameLayout(c);videoLayer.setVisibility(GONE);videoLayer.setClipToPadding(false);setClipToPadding(false);videoLayer.setBackgroundColor(0xff000000);
         remoteSurface=new SurfaceView(c);videoLayer.addView(remoteSurface,new FrameLayout.LayoutParams(-1,-1));
         // Over the other side's picture while it has not opened (or has closed) its camera: each side decides
         // only about its own camera, so we may send ours while seeing nothing of theirs.
@@ -178,11 +179,23 @@ final class CallScreen extends LinearLayout {
         videoLayer.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{if(r-l!=or-ol||b-t!=ob-ot)post(this::fitRemote);});
         digits.setText(sent);
     }
+    private int insL,insT,insR,insB,padSide,padEdge;
+    /** Voice: the controls sit between the system bars with a margin. Video: the picture reaches every edge of
+     *  the screen (under the bars), only the buttons and names keep clear of them. */
+    private void padFor(int side,int edge){
+        if(videoOn){setPadding(0,0,0,0);videoLayer.setPadding(insL,insT,insR,insB);}
+        else{setPadding(side+insL,edge+insT,side+insR,edge+insB);videoLayer.setPadding(0,0,0,0);}
+        for(View v:new View[]{remoteSurface,remoteCover}){if(v==null)continue;FrameLayout.LayoutParams p=(FrameLayout.LayoutParams)v.getLayoutParams();int l=videoOn?-insL:0,t=videoOn?-insT:0,r=videoOn?-insR:0,b=videoOn?-insB:0;if(p.leftMargin!=l||p.topMargin!=t||p.rightMargin!=r||p.bottomMargin!=b){p.setMargins(l,t,r,b);v.setLayoutParams(p);}}
+    }
     /** In a conference the server sends one 16:9 grid (always landscape, everyone incl. ourselves, with numbers):
      *  show it whole, never cropped, and drop the self-preview (kept alive at alpha 0: it feeds the encoder). */
+    private int videoW,videoH;
+    /** A call's picture fills the whole screen keeping its shape (the overflow is cut off), unless that would cut
+     *  off more than a quarter of it (a landscape picture on a portrait phone): then it is shown whole. */
     private void fitRemote(){
-        FrameLayout.LayoutParams p=(FrameLayout.LayoutParams)remoteSurface.getLayoutParams();int w=videoLayer.getWidth(),h=videoLayer.getHeight();
+        FrameLayout.LayoutParams p=(FrameLayout.LayoutParams)remoteSurface.getLayoutParams();int w=getWidth()>0?getWidth():videoLayer.getWidth(),h=getHeight()>0?getHeight():videoLayer.getHeight();
         int pw=-1,ph=-1;if(conferencing&&w>0&&h>0){if(w*9<=h*16){pw=w;ph=w*9/16;}else{ph=h;pw=h*16/9;}}
+        else if(videoW>0&&videoH>0&&w>0&&h>0){float cover=Math.max(w/(float)videoW,h/(float)videoH),fit=Math.min(w/(float)videoW,h/(float)videoH);float kept=fit/cover;float k=kept>=0.75f?cover:fit;pw=Math.round(videoW*k);ph=Math.round(videoH*k);}
         if(p.width!=pw||p.height!=ph||p.gravity!=Gravity.CENTER){p.width=pw;p.height=ph;p.gravity=Gravity.CENTER;remoteSurface.setLayoutParams(p);}
         localTexture.setAlpha(conferencing?0f:1f);
     }
@@ -210,7 +223,7 @@ final class CallScreen extends LinearLayout {
     }
     private void startEncoder(){if(!videoWanted||!texReady||encoder!=null||cameraOff)return;android.graphics.SurfaceTexture st=localTexture.getSurfaceTexture();if(st==null)return;st.setDefaultBufferSize(1280,720);localTexture.setScaleX(videoFront?-1:1);encoder=new H264Encoder();encoder.open(videoFront,new Surface(st));}
     private void stopEncoder(){if(encoder!=null){encoder.release();encoder=null;}}
-    private void startDecoder(){if(!videoWanted||!surfReady||decoder!=null)return;decoder=new H264Decoder(remoteSurface.getHolder().getSurface());decoder.start();}
+    private void startDecoder(){if(!videoWanted||!surfReady||decoder!=null)return;decoder=new H264Decoder(remoteSurface.getHolder().getSurface(),(w,h)->post(()->{if(w!=videoW||h!=videoH){videoW=w;videoH=h;fitRemote();}}));decoder.start();}
     private void stopDecoder(){if(decoder!=null){decoder.release();decoder=null;}}
     @Override protected void onDetachedFromWindow(){super.onDetachedFromWindow();stopEncoder();stopDecoder();}
     private String place="";
@@ -252,7 +265,7 @@ final class CallScreen extends LinearLayout {
     }
     /** Switch between the audio layout and the full-screen video layout, starting/stopping the codec. */
     private void setVideo(boolean on,boolean send,String who,String time){
-        if(videoOn!=on){videoOn=on;videoWanted=on;videoLayer.setVisibility(on?VISIBLE:GONE);info.setVisibility(on?GONE:VISIBLE);work.setVisibility(on?GONE:VISIBLE);
+        if(videoOn!=on){videoOn=on;videoWanted=on;padFor(padSide,padEdge);videoLayer.setVisibility(on?VISIBLE:GONE);info.setVisibility(on?GONE:VISIBLE);work.setVisibility(on?GONE:VISIBLE);
             // the camera opens only while we send our picture (we may only be receiving the other side's)
             if(on){cameraOff=!send;remoteOn=true;remoteCover.setVisibility(GONE);if(localTexture!=null)localTexture.setVisibility(send?VISIBLE:INVISIBLE);VideoLink.active(true);startDecoder();startEncoder();paintCamera();}else{VideoLink.active(false);stopEncoder();stopDecoder();showVideoKeys(false);}}
         if(on){set(videoName,who);videoFlip.set(false,videoFront?"转后置":"转前置","切换前后摄像头");}

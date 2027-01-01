@@ -215,6 +215,24 @@ def video_answer_direction(peer, we_send):
     return 'sendrecv' if s and r else 'sendonly' if s else 'recvonly' if r else 'inactive'
 
 
+
+LOCATION_TYPE='application/vnd.linefacet.location+json'
+def parse_location(body):
+    """{"v":1,"op":"start"|"update"|"stop","session":"…","lat":..,"lon":..,"acc":..,"time":..} (WGS-84) or None."""
+    import json as _json, math
+    try:d=_json.loads(body.decode('utf-8'))
+    except Exception:return None
+    if not isinstance(d,dict) or d.get('op') not in ('start','update','stop'):return None
+    out={'op':d['op'],'session':str(d.get('session',''))[:64]}
+    if d['op']!='stop':
+        try:lat,lon=float(d['lat']),float(d['lon']);acc=float(d.get('acc',0) or 0)
+        except (KeyError,TypeError,ValueError):return None
+        if not (math.isfinite(lat) and math.isfinite(lon) and -90<=lat<=90 and -180<=lon<=180):return None
+        out.update(lat=lat,lon=lon,acc=max(0.0,min(acc,100000.0)))
+    try:out['time']=int(d.get('time',0) or 0)
+    except (TypeError,ValueError):out['time']=0
+    return out
+
 class VideoGlare(RuntimeError):
     """491: both sides asked at the same time; try again after 1–2 seconds."""
 
@@ -529,6 +547,29 @@ class SipClient:
         except Exception:
             if archive:archive.finish(aid,'transaction_error',False)
             raise
+
+    def send_location(self,target,data):
+        """Live location sharing (application/vnd.linefacet.location+json, docs/server/实时位置共享.md): one
+        start / update / stop. Nothing is archived on the phone; returns the SIP status."""
+        from .sip_server import Message, user
+        import json as _json
+        if not self.registered:raise RuntimeError('SIP not registered')
+        target=str(target).strip()
+        if not target.startswith('sip:'):target=f'sip:{target}@{self.domain}'
+        if any(c.isspace() or c in '<>;' for c in target):raise ValueError('Invalid SIP target')
+        user(target)
+        body=_json.dumps(data,separators=(',',':')).encode('utf-8')
+        cid=secrets.token_hex(16);tag=secrets.token_hex(8)
+        for seq in (1,2):
+            hs=[('via',f'SIP/2.0/{self.transport} {hostport(self.local_host,self.local_port)};branch=z9hG4bK{secrets.token_hex(10)};rport'),('max-forwards','70'),('from',f'<sip:{self.username}@{self.domain}>;tag={tag}'),('to',f'<{target}>'),('call-id',cid),('cseq',f'{seq} MESSAGE'),('content-type',LOCATION_TYPE)]
+            if seq==2:hs.append((auth_name,auth))
+            result=self._transaction(Message(f'MESSAGE {target} SIP/2.0',hs,body).wire(),time.monotonic()+self.timeout)
+            status=result[3]
+            if seq==1 and status in (401,407):
+                auth_name='proxy-authorization' if status==407 else 'authorization'
+                challenge=parse_digest_challenge(result[1].get('proxy-authenticate' if status==407 else 'www-authenticate',''))
+                auth=digest_authorization(self.username,self.password,'MESSAGE',target,challenge);continue
+            return status
 
     def _conference_from(self,header):
         from .conference import parse_header
@@ -864,6 +905,14 @@ class SipClient:
                     self.other_call_n=ev[3];self.other_call=ev[2] if ev[1] else None
                     return {'event':'in-call','device':self.other_call}
                 return None
+            if (req.get('content-type') or '').split(';')[0].strip().lower()==LOCATION_TYPE:
+                # live location sharing: a position every few seconds, never a text message or an archive row
+                packet=self._incoming_response(req,peer,200,'OK','');self.message_finals[key]=(now+64,packet)
+                data=parse_location(req.body);sink=getattr(self,'location_sink',None)
+                if data and sink:
+                    try:sink(sender,data)
+                    except Exception:pass
+                return {'event':'location'} if data else None
             from .groups import TYPE as GROUP_TYPE
             if (req.get('content-type') or '').split(';')[0].strip().lower()==GROUP_TYPE:
                 # a group message from sip:group-<id>@server (server doc 群组短信 §4): 200 at once
@@ -1006,10 +1055,16 @@ class SipClient:
             if audio_ice(body)!=self.ice_agent.remote_credentials:raise ValueError('ICE restart or candidate change unsupported')
         return media
 
+    @staticmethod
+    def _call_secure(d):
+        """Whether this call's voice is encrypted (SRTP): its video goes the same way."""
+        m=d.get('media') or {}
+        return bool(m.get('local_key') or m.get('remote_key'))
+
     def _answer_added_video(self, req, peer, key, seq, d, offered, port, direction='sendrecv'):
         """Accept a peer's mid-call add-video re-INVITE: 200 OK with audio unchanged + our H.264 video section."""
         from .video_h264 import answer_layout
-        video_key=new_key() if self.secure_media else None
+        video_key=new_key() if offered.get('secure') else None
         media_ip=d.get('advertised_media_ip',d['local_ip'])
         d['sdp_version']+=1
         audio=build_audio_sdp(media_ip,d.get('advertised_media_port',d['rtp_port']),(d['media']['payload_type'],),'sendrecv',d['sdp_origin'],d['sdp_version'],secure_key=d['media'].get('local_key'),rtcp_port=d.get('advertised_rtcp_port'),rtcp_host=d.get('advertised_rtcp_host'))
@@ -1043,10 +1098,17 @@ class SipClient:
         # video port (camera available), accept it; otherwise fall through and answer audio-only below.
         try:
             from .video_h264 import parse_video
-            offered=parse_video(req.body.decode('utf-8','replace')) if self._video_allowed() else None
+            offered=parse_video(req.body.decode('utf-8','replace'))
         except Exception:
             offered=None
-        if offered and not offered.get('disabled') and offered.get('secure')==bool(self.secure_media):
+        if offered and not offered.get('disabled') and not self._video_allowed():
+            # asked for video, but this phone's network mode (ICE / STUN / TURN) carries no video: say so,
+            # instead of a silent m=video 0 that the other side would read as "not agreed"
+            self._incoming_response(req,peer,488,'Not Acceptable Here','',extra=[('warning','399 linefacet "video unsupported in this network mode"')])
+            return None
+        # The video follows the call's own mode (SRTP or not, as the voice was set up), not this phone's
+        # setting: the two phones may have different settings, the call has one.
+        if offered and not offered.get('disabled') and bool(offered.get('secure'))==self._call_secure(d):
             # The peer asks to turn the call into a video call (server doc 分机视频通话 §4): 180 Ringing at once,
             # then the user accepts or declines on screen; no choice within VIDEO_ASK seconds = declined.
             trying=self._incoming_response(req,peer,180,'Ringing','')
@@ -1292,7 +1354,7 @@ class SipClient:
         had=d.get('video')
         vp=int(d.get('video_port') or 0) if had else int(video_port)
         if not 1<=vp<=65535 or vp in (int(d['rtp_port']),int(d['rtp_port'])+1):raise ValueError('视频端口无效')
-        video_key=d.get('video_local_key') if had else (new_key() if self.secure_media else None)
+        video_key=d.get('video_local_key') if had else (new_key() if self._call_secure(d) else None)
         # 180 = the other side is being asked: wait (at least 45 s), the user may cancel (CANCEL)
         status,start,h,text=self._video_reinvite(vp,video_key,'sendrecv',timeout,cancelable=True,waiting=waiting)
         if status==491:raise VideoGlare('对方也在请求')
