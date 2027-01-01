@@ -125,6 +125,23 @@ final class Lang {
     }
     /** Server doc 多设备登录: texts that carry another device's name or a limit. */
     private static final String[][] TEMPLATES = {
+        {"(.+) 创建了群组", "$1 created the group"},
+        {"(.+) 把群名改为“(.*)”", "$1 renamed the group to \u201c$2\u201d"},
+        {"(.+) 更新了群公告", "$1 updated the group notice"},
+        {"(.+) 邀请 (.+) 加入了群组", "$1 invited $2 to the group"},
+        {"(.+) 把 (.+) 移出了群组", "$1 removed $2 from the group"},
+        {"(.+) 退出了群组", "$1 left the group"},
+        {"(.+) 成为群主", "$1 is now the group owner"},
+        {"(.+) 成为管理员", "$1 is now an administrator"},
+        {"(.+) 不再是管理员", "$1 is no longer an administrator"},
+        {"(.+) 被解除禁言", "$1 may speak again"},
+        {"(.+) 被禁言", "$1 was muted"},
+        {"(.+) 开启了全员禁言", "$1 muted everyone"},
+        {"(.+) 解除了全员禁言", "$1 unmuted everyone"},
+        {"(.+) 修改了群设置", "$1 changed the group settings"},
+        {"(.+) 修改了群昵称", "$1 changed their group nickname"},
+        {"(.+) 撤回了一条消息", "$1 recalled a message"},
+        {"(.+) 解散了群组", "$1 dissolved the group"},
         {"已在 (.+) 接听", "Answered on $1"},
         {"已在 (.+) 拒接", "Declined on $1"},
         {"此分机已在 (.+) 登录，本机已退出", "This extension signed in on $1; signed out here"},

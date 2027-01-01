@@ -64,6 +64,6 @@ final class Contacts {
     /** The saved name, or "" when the number is not a contact. */
     static String name(Context c,String peer){JSONObject o=find(c,peer);return o==null?"":o.optString("name");}
     /** The saved name, otherwise the institution this service number belongs to, otherwise "". */
-    static String label(Context c,String peer){String n=name(c,peer);if(!n.isEmpty())return n;Brands.Brand b=Brands.find(CallScreen.shortNumber(peer));return b==null?"":b.name;}
+    static String label(Context c,String peer){if(Groups.is(peer))return Groups.title(peer);String n=name(c,peer);if(!n.isEmpty())return n;Brands.Brand b=Brands.find(CallScreen.shortNumber(peer));return b==null?"":b.name;}
     static String nameOrNumber(Context c,String peer){if(Numbers.system(peer))return "未接来电";String meeting=Conference.title(peer);if(meeting!=null)return meeting;String n=label(c,peer);return n.isEmpty()?Numbers.hidden(peer)?"未知号码":CallScreen.shortNumber(peer):n;}
 }

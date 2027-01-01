@@ -107,6 +107,84 @@ class CallSetup(unittest.TestCase):
         copy=next(r for r in rows if r['text']=='手机上发的');self.assertEqual((copy['direction'],copy['target']),('呼出','1203'))
         msg('s4','','{"v":1,"event":"signed-out","reason":"replaced","by":"HUAWEI Mate 60 Android 14"}')
         self.wait(lambda:self.snap('1201')['state']=='offline');self.assertIn('HUAWEI Mate 60 Android 14',self.snap('1201')['signed_out'])
+    def test_attachment_shown_before_upload(self):
+        # server doc 文件短信 §4: the bubble appears at once ("正在上传"), a failed upload keeps it with the reason,
+        # and the file message that follows reuses it; voice messages go as {"id":..,"voice":true}
+        import json as js
+        ph=self.phones['1201'].phone;c=ph.client;sent=[]
+        orig=c.sock.sendto
+        def spy(data,addr):
+            if b'vnd.linefacet.file+json' in data:sent.append(data)
+            return orig(data,addr)
+        c.sock.sendto=spy
+        rows=lambda:[r for r in ph.history.every('message') if (r.get('file') or {}).get('tag')=='t'*32 or r.get('tag')=='t'*32]
+        self.send('1201','file_begin','1202','t'*32,js.dumps({'name':'voice-1-3s.wav','kind':'audio','voice':True,'duration':3}))
+        self.wait(lambda:rows() and rows()[0]['state']=='正在上传')
+        self.send('1201','file_failed','t'*32,'网络断开');self.wait(lambda:rows()[0]['state']=='上传失败：网络断开')
+        self.send('1201','file_begin_again','t'*32);self.wait(lambda:rows()[0]['state']=='正在上传')
+        self.send('1201','file','1202','b'*32,js.dumps({'name':'voice-1-3s.wav','kind':'audio'}),None,'t'*32,True)
+        self.wait(lambda:sent and rows()[0]['state']!='正在上传')
+        self.assertEqual(len(rows()),1);row=rows()[0]
+        self.assertEqual((row['file']['id'],row['file'].get('voice'),row['text']),('b'*32,True,'[语音]'))
+        self.assertIn(b'{"id": "'+b'b'*32+b'", "voice": true}',sent[0])
+    def test_number_kind(self):
+        # server doc 群组短信 §1: op=number tells extension from outside line (needs no file service)
+        import json as js
+        ph=self.phones['1201'].phone;c=ph.client;asked=[]
+        def fake(body,timeout=None):
+            d=js.loads(body);asked.append(d)
+            if d['number']=='9999':return 500,b''
+            return 200,js.dumps({'ok':True,'number':d['number'],'extension':d['number'].isdigit() and len(d['number'])<=7}).encode()
+        c.group_request=fake
+        for n in ('1203','13800138000','9999'):self.send('1201','number_check',n)
+        self.wait(lambda:len(self.snap('1201').get('number_kinds') or {})==3)
+        self.assertEqual(self.snap('1201')['number_kinds'],{'1203':True,'13800138000':False,'9999':None})
+        self.assertEqual(asked[0],{'op':'number','number':'1203'})
+    def test_server_groups(self):
+        # server doc 群组短信: actions go to sip:groups@server (faked here), messages come from sip:group-<id>@server
+        import json as js
+        from app.groups import caps
+        ph=self.phones['1201'].phone;c=ph.client;c.groups_caps=caps('v=1;text=10;recall=2;create=all')
+        store={'seq':0,'sent':[]}
+        info=lambda:{'id':'group-abc123','name':'项目组','owner':'1201','admins':[],'state':'active','rev':store['seq']+1,'seq':store['seq'],
+                     'members':[{'number':'1201','name':''},{'number':'1202','name':'小王'}],'me':{'first':1,'read':0,'quiet':False}}
+        def fake(body,timeout=None):
+            d=js.loads(body);op=d['op'];store['sent'].append(d)
+            if op=='create':return 200,js.dumps({'ok':True,'group':info()}).encode()
+            if op=='send':
+                if len(d.get('text',''))>10:return 413,js.dumps({'error':'Text Too Long'}).encode()
+                store['seq']+=1;return 200,js.dumps({'ok':True,'seq':store['seq'],'id':'m%d'%store['seq'],'time':1798779100}).encode()
+            if op=='list':return 200,js.dumps({'ok':True,'groups':[info()],'more':False}).encode()
+            if op=='history':return 200,js.dumps({'ok':True,'messages':[{'group':'group-abc123','seq':s_,'id':'h%d'%s_,'from':'1202','time':1798779000+s_,'kind':'text','text':'补发%d'%s_} for s_ in range(d['after']+1,store['seq']+1)],'more':False}).encode()
+            if op=='recall':return 200,b'{"ok":true}'
+            if op=='reads':return 200,b'{"ok":true,"read":["1202"],"unread":[]}'
+            return 200,b'{"ok":true}'
+        c.group_request=fake
+        self.send('1201','group_create','项目组',['1202']);self.wait(lambda:self.snap('1201').get('group_created')=='group-abc123')
+        self.assertEqual(store['sent'][0],{'op':'create','name':'项目组','members':['1202']})
+        rows=lambda:[r for r in ph.history.every('message') if r.get('group')=='group-abc123']
+        self.send('1201','group_send','group-abc123','@1202 看一下',['1202'],False,0)
+        self.wait(lambda:any(r['text']=='@1202 看一下' and r['state']=='已受理' for r in rows()))
+        mine=next(r for r in rows() if r['text']=='@1202 看一下');self.assertEqual((mine['seq'],mine['direction']),(1,'呼出'))
+        sent=store['sent'][-1];self.assertEqual((sent['mentions'],len(sent['client_id'])),(['1202'],32))
+        self.send('1201','group_send','group-abc123','这一条太长了超过十个字',[],False,0)
+        self.wait(lambda:'消息太长' in (self.snap('1201').get('error') or {}).get('text',''))   # checked here against text=10
+        # a message from a member, a repeat of it, and a gap that is fetched with history
+        def incoming(seq,body,frm='1202'):
+            d=dict({'v':1,'group':'group-abc123','group_name':'项目组','seq':seq,'id':'x%d'%seq,'from':frm,'time':1798779200+seq},**body)
+            raw=js.dumps(d,ensure_ascii=False).encode()
+            head=(f'MESSAGE sip:1201@NexusLink SIP/2.0\r\nVia: SIP/2.0/UDP 127.0.0.1:1;branch=z9hG4bKg{seq}x{len(raw)};rport\r\nFrom: <sip:group-abc123@NexusLink>;tag=g\r\n'
+                  f'To: <sip:1201@NexusLink>\r\nCall-ID: g{seq}{len(raw)}\r\nCSeq: 1 MESSAGE\r\nContent-Type: application/vnd.linefacet.group+json\r\nContent-Length: {len(raw)}\r\n\r\n').encode()
+            c._handle_incoming_request(head+raw,(c.server,c.port))
+        incoming(2,{'kind':'text','text':'@1201 开会','mentions':['1201']});incoming(2,{'kind':'text','text':'@1201 开会','mentions':['1201']})
+        self.assertEqual(sum(r['text']=='@1201 开会' for r in rows()),1)
+        self.assertTrue(next(r for r in rows() if r['text']=='@1201 开会')['mention'])
+        store['seq']=4;incoming(5,{'kind':'text','text':'第五条'})
+        self.wait(lambda:any(r["text"]=="补发4" for r in rows()))
+        self.assertTrue(next(r for r in rows() if r['text']=='补发4')['muted'],'history is not announced again')
+        incoming(6,{'kind':'event','event':{'type':'recalled','seq':2},'info':info()})
+        self.wait(lambda:next(r for r in rows() if r.get('seq')==2)['recalled'])
+        self.send('1201','group_reads','group-abc123',1);self.wait(lambda:(self.snap('1201').get('group_reads') or {}).get('read')==['1202'])
     def test_offline_while_location_is_off(self):
         c=self.phones['1202'].phone.client;sent=[];send=c._transaction;c._transaction=lambda packet,*a,**k:(sent.append(bytes(packet)),send(packet,*a,**k))[1]
         self.send('1201','dial','1202');self.wait(lambda:self.states()==['dialing','ringing'])

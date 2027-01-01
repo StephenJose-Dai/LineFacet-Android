@@ -66,7 +66,7 @@ final class RecordList extends LinearLayout {
             boolean message=kind==MESSAGES;String peer=Records.peer(o,message),n=name(peer),number=CallScreen.shortNumber(peer),who=n.isEmpty()?number:n;boolean in=Records.incoming(o);r.avatar.show(face(peer));
             if(Numbers.hidden(peer))who="未知号码";
             if(message){
-                Chats.Chat c=chats.get(o.optString("id"));JSONObject show=found.containsKey(o.optString("id"))?found.get(o.optString("id")):o;boolean failed=!in&&!Chats.sent(o)&&!Chats.sending(o);r.title.setText(who);r.title.setTextSize(17);r.text.setText((failed?"[未送达] ":"")+show.optString("text"));r.text.setTextSize(14);r.text.setTextColor(failed?RED:SECOND);r.text.setMaxLines(2);r.text.setEllipsize(TextUtils.TruncateAt.END);r.text.setVisibility(VISIBLE);
+                Chats.Chat c=chats.get(o.optString("id"));JSONObject show=found.containsKey(o.optString("id"))?found.get(o.optString("id")):o;boolean failed=!in&&!Chats.sent(o)&&!Chats.sending(o);r.title.setText(who);r.title.setTextSize(17);r.text.setText((failed?"[未送达] ":"")+Chats.preview(a,show));r.text.setTextSize(14);r.text.setTextColor(failed?RED:SECOND);r.text.setMaxLines(2);r.text.setEllipsize(TextUtils.TruncateAt.END);r.text.setVisibility(VISIBLE);
                 r.detail.setVisibility(GONE);r.time.setText(Chats.when(o,false));r.time.setVisibility(VISIBLE);r.badge.setText(c.unread>99?"99+":""+c.unread);r.badge.setVisibility(c.unread>0?VISIBLE:GONE);r.view.setContentDescription(who+"，"+(c.unread>0?c.unread+" 条未读，":"")+r.text.getText()+"，"+r.time.getText()+(on?"，已选中":""));return r.view;
             }
             // The number has its own line, so a long name cannot push it out.

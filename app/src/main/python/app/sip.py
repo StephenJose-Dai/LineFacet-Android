@@ -199,6 +199,30 @@ def validate_media_advertise(host='',port=0):
     return host,port
 
 
+def video_sends(direction):
+    """Whether the side that wrote this SDP direction sends its picture."""
+    return direction not in ('recvonly','inactive')
+
+
+def video_receives(direction):
+    return direction not in ('sendonly','inactive')
+
+
+def video_answer_direction(peer, we_send):
+    """Our video direction in an answer. Each side decides only about its own camera: we send when we want to
+    and the peer receives; we receive whatever the peer sends."""
+    s=bool(we_send) and video_receives(peer);r=video_sends(peer)
+    return 'sendrecv' if s and r else 'sendonly' if s else 'recvonly' if r else 'inactive'
+
+
+class VideoGlare(RuntimeError):
+    """491: both sides asked at the same time; try again after 1–2 seconds."""
+
+
+class VideoCancelled(RuntimeError):
+    """The user withdrew the video request."""
+
+
 class HoldUncertain(RuntimeError):
     """The peer may have changed media state; keep audio closed until hangup."""
 
@@ -262,7 +286,7 @@ class SipClient:
         # other devices of this extension (server doc 多设备登录): who is in a call (None = nobody), the newest
         # in-call notice number, a sign-out from the server, a ringing call taken elsewhere, seen messages
         self.other_call=None;self.other_call_n=0;self.signed_out='';self.elsewhere=None;self.seen_messages=[];self.login_id=''
-        self.file_service='';self.file_msg_seen=[]  # X-LineFacet-Files header (V26.12.273000+) and dedup of file-message ids
+        self.file_service='';self.groups_caps=None;self.file_msg_seen=[]  # X-LineFacet-Files header (V26.12.273000+) and dedup of file-message ids
         # Server-mixed conferences (V26.12.300600+): None = not offered; roster = latest member list (full list each time).
         self.conference_caps=None;self.conference_roster=None;self.conference_seq=0
 
@@ -427,7 +451,7 @@ class SipClient:
             f"Contact: <sip:{self.username}@{hostport(self.local_host,self.local_port)};transport={self.transport.lower()}>",
             f"Expires: {int(expires if expires is not None else self.expires)}", "User-Agent: NexusLink",*([f"X-LineFacet-Device: {self.device}"] if self.device and method=='REGISTER' and re.fullmatch(r'[A-Za-z0-9=;%._~-]{1,600}',self.device) else []),
             *([f'X-Device-Info: {self._device_info()}'] if method=='REGISTER' and re.fullmatch(r'[^\r\n\x00-\x1f]{1,400}',self._device_info()) else []),
-            *(['X-LineFacet-Sent: 1'] if method=='REGISTER' else []),
+            *(['X-LineFacet-Sent: 1','X-LineFacet-Groups: 1'] if method=='REGISTER' else []),
             *([f'X-LineFacet-Location: {self.location}'] if method=='REGISTER' and re.fullmatch(r'[A-Za-z0-9=;%:._~-]{1,700}',self.location) else []),
         ]
         if authorization:
@@ -536,7 +560,27 @@ class SipClient:
             return status,('' if 200<=status<300 else failure(status,reason) or f'会议操作失败（SIP {status}）')
         return status,f'会议操作失败（SIP {status}）'
 
-    def send_file(self,target,file_id,meta=None):
+    def group_request(self,body,timeout=None):
+        """One group action (server doc 群组短信 §3): MESSAGE to sip:groups@server. Returns (status, answer body)."""
+        from .sip_server import Message
+        from .groups import TYPE
+        if not self.registered:raise RuntimeError('SIP not registered')
+        if not body or len(body)>16000:raise ValueError('Invalid MESSAGE length')
+        target=f'sip:groups@{self.domain}'
+        cid=secrets.token_hex(16);tag=secrets.token_hex(8);auth_name=auth=None
+        for seq in (1,2):
+            hs=[('via',f'SIP/2.0/{self.transport} {hostport(self.local_host,self.local_port)};branch=z9hG4bK{secrets.token_hex(10)};rport'),('max-forwards','70'),('from',f'<sip:{self.username}@{self.domain}>;tag={tag}'),('to',f'<{target}>'),('call-id',cid),('cseq',f'{seq} MESSAGE'),('content-type',TYPE)]
+            if seq==2:hs.append((auth_name,auth))
+            result=self._transaction(Message(f'MESSAGE {target} SIP/2.0',hs,body).wire(),time.monotonic()+(timeout or self.timeout))
+            status=result[3]
+            if seq==1 and status in (401,407):
+                auth_name='proxy-authorization' if status==407 else 'authorization'
+                challenge=parse_digest_challenge(result[1].get('proxy-authenticate' if status==407 else 'www-authenticate',''))
+                auth=digest_authorization(self.username,self.password,'MESSAGE',target,challenge);continue
+            return status,result[2]
+        return 401,b''
+
+    def send_file(self,target,file_id,meta=None,*,voice=False,archive_id=None):
         """Send a file message (SIP MESSAGE, Content-Type application/vnd.linefacet.file+json, body {"id":..}).
         The file must already be uploaded to the file service; the server keeps the audit copy.
         `meta` (dict or JSON string of name/kind/size/…) is only used for the local sent bubble, not the wire."""
@@ -550,15 +594,20 @@ class SipClient:
         if any(c.isspace() or c in '<>;' for c in target):raise ValueError('Invalid SIP target')
         user(target)
         ctype='application/vnd.linefacet.file+json'
-        body=_json.dumps({'id':file_id}).encode('utf-8')# the wire body is exactly {"id":..}
+        body=_json.dumps({'id':file_id,'voice':True} if voice else {'id':file_id}).encode('utf-8')   # {"id":..} (+ "voice": true)
         disp=meta if isinstance(meta,dict) else {}
         if not disp and isinstance(meta,str) and meta:
             try:disp=_json.loads(meta)
             except Exception:disp={}
         disp=dict(disp) if isinstance(disp,dict) else {};disp['id']=file_id
+        if voice:disp['voice']=True
         archive_body=_json.dumps(disp).encode('utf-8')
         cid=secrets.token_hex(16);tag=secrets.token_hex(8);archive=self.communication_archive
-        aid=archive.begin('MESSAGE',cid,self.username,self.username,target,route=f'{self.server}:{self.port}',body=archive_body,content_type=ctype,direction='呼出') if archive else None
+        if archive and archive_id:
+            # the bubble shown while uploading becomes this message
+            d={k:disp[k] for k in ('id','name','kind','mime','size','duration','state','width','height','voice','sha256') if k in disp}
+            archive.update(archive_id,call_id=cid,file=d,state='等待应答',text='[语音]' if voice else '[文件] '+str(d.get('name') or '文件'));aid=archive_id
+        else:aid=archive.begin('MESSAGE',cid,self.username,self.username,target,route=f'{self.server}:{self.port}',body=archive_body,content_type=ctype,direction='呼出') if archive else None
         try:
             for seq in (1,2):
                 hs=[('via',f'SIP/2.0/{self.transport} {hostport(self.local_host,self.local_port)};branch=z9hG4bK{secrets.token_hex(10)};rport'),('max-forwards','70'),('from',f'<sip:{self.username}@{self.domain}>;tag={tag}'),('to',f'<{target}>'),('call-id',cid),('cseq',f'{seq} MESSAGE'),('content-type',ctype)]
@@ -588,6 +637,8 @@ class SipClient:
         self._seen_as(headers)
         # File-SMS service advertised by the server (e.g. "http;port=8769;max=104857600"); empty = disabled.
         self.file_service=headers.get('x-linefacet-files','').strip()
+        from .groups import caps as group_caps
+        self.groups_caps=group_caps(headers.get('x-linefacet-groups','').strip())   # None: the server has no groups
         m=re.search(r'version=(\d{1,18})',headers.get('x-linefacet-settings',''))
         if m:self.settings_version=int(m.group(1))   # shared settings of this extension's devices
         from .conference import in_call
@@ -729,8 +780,13 @@ class SipClient:
                 video=parse_video(body)
                 if int(sections[1][0][1]) and video is None:raise ValueError('对端视频编码或加密模式不受支持')
                 if video and video.get('disabled'):video=None           # peer answered m=video 0 -> audio only
+                if video and video.get('direction')=='inactive':video=None
                 self.dialog['video']=video
                 self.dialog['video_local_key']=video_key
+                # the callee answered with voice only (recvonly): it sees us, we do not see it
+                self.dialog['video_port']=int(video_port) if video else None
+                self.dialog['video_send']=bool(video and video_receives(video.get('direction','sendrecv')))
+                self.dialog['remote_video_send']=bool(video and video_sends(video.get('direction','sendrecv')))
             if self.ice_enabled:
                 self.ice_agent.set_remote(body,media);self.ice_agent.wait_ready()
             self.dialog['media']=media
@@ -808,6 +864,17 @@ class SipClient:
                     self.other_call_n=ev[3];self.other_call=ev[2] if ev[1] else None
                     return {'event':'in-call','device':self.other_call}
                 return None
+            from .groups import TYPE as GROUP_TYPE
+            if (req.get('content-type') or '').split(';')[0].strip().lower()==GROUP_TYPE:
+                # a group message from sip:group-<id>@server (server doc 群组短信 §4): 200 at once
+                from .groups import parse_incoming
+                packet=self._incoming_response(req,peer,200,'OK','');self.message_finals[key]=(now+64,packet)
+                data=parse_incoming(req.body)
+                sink=getattr(self,'group_sink',None)
+                if data and sink:
+                    try:sink(data)
+                    except Exception:pass   # the sink logs its own problems
+                return {'event':'group'} if data else None
             if (req.get('content-type') or '').split(';')[0].strip().lower()=='application/vnd.linefacet.settings+json':
                 # another device of this extension changed the shared settings: not a text message
                 packet=self._incoming_response(req,peer,200,'OK','');self.message_finals[key]=(now+64,packet)
@@ -904,6 +971,12 @@ class SipClient:
             self.pending_incoming={'key':key,'request':req,'peer':peer,'tag':local_tag,'caller':caller,'contact':contact,'media':media,'video':offered_video,'ringing':ringing,'deadline':time.monotonic()+45,'conference':conf}
             return {'event':'incoming','caller':caller,'video':offered_video,'conference':conf,'media':{k:v for k,v in media.items() if k not in ('remote_key','local_key')}}
         if method=='CANCEL':
+            d=getattr(self,'dialog',None);ask=d.get('video_offer') if d else None
+            if ask and ask['key']==key:
+                # the peer withdrew its video request: 200 for the CANCEL, 487 for the re-INVITE
+                self._incoming_response(req,peer,200,'OK','');d.pop('video_offer',None)
+                self._incoming_response(ask['req'],ask['peer'],487,'Request Terminated','')
+                return {'event':'video_cancelled'}
             if p and key==p['key']:
                 self._incoming_response(req,peer,200,'OK',p['tag']);self._finish_invite(487,'Request Terminated')
                 # RFC 3326 Reason: answered (cause=200) or declined (cause=603) on another device of this extension
@@ -933,19 +1006,20 @@ class SipClient:
             if audio_ice(body)!=self.ice_agent.remote_credentials:raise ValueError('ICE restart or candidate change unsupported')
         return media
 
-    def _answer_added_video(self, req, peer, key, seq, d, offered, port):
+    def _answer_added_video(self, req, peer, key, seq, d, offered, port, direction='sendrecv'):
         """Accept a peer's mid-call add-video re-INVITE: 200 OK with audio unchanged + our H.264 video section."""
         from .video_h264 import answer_layout
         video_key=new_key() if self.secure_media else None
         media_ip=d.get('advertised_media_ip',d['local_ip'])
         d['sdp_version']+=1
         audio=build_audio_sdp(media_ip,d.get('advertised_media_port',d['rtp_port']),(d['media']['payload_type'],),'sendrecv',d['sdp_origin'],d['sdp_version'],secure_key=d['media'].get('local_key'),rtcp_port=d.get('advertised_rtcp_port'),rtcp_host=d.get('advertised_rtcp_host'))
-        video={'index':offered['index'],'local_host':media_ip,'local_port':int(port),'rtcp_port':int(port)+1,'secure_key':video_key,'direction':'sendrecv'}
+        video={'index':offered['index'],'local_host':media_ip,'local_port':int(port),'rtcp_port':int(port)+1,'secure_key':video_key,'direction':direction}
         try:
             answer=answer_layout(audio,req.body.decode('utf-8','replace'),video=video).encode()
         except (ValueError,KeyError,UnicodeError):
             self._incoming_response(req,peer,488,'Not Acceptable Here','');return None
         d['video']=offered;d['video_local_key']=video_key;d['media_direction']='sendrecv';d['sdp_template']=req.body.decode('utf-8','replace')
+        d['video_port']=int(port);d['video_send']=video_sends(direction);d['remote_video_send']=video_sends(offered.get('direction','sendrecv'))
         packet=self._incoming_response(req,peer,200,'OK','',answer)
         if len(self.incoming_finals)>=128:self.incoming_finals.pop(next(iter(self.incoming_finals)))
         self.incoming_finals[key]=(time.monotonic()+64,packet)
@@ -956,13 +1030,15 @@ class SipClient:
         from .sip_server import tag
         if peer!=d['peer'] or tag(req.get('from'))!=d['remote_tag'] or tag(req.get('to'))!=d['local_tag']:
             self._incoming_response(req,peer,481,'Dialog Does Not Exist','');return None
-        if d.get('await_ack') or d.get('reinvite_ack') is not None or d.get('ice_restart_pending'):
+        ask=d.get('video_offer')
+        if ask and ask['key']==key:
+            self.sock.sendto(ask['trying'],peer);return None   # retransmission while the user decides
+        if ask or d.get('await_ack') or d.get('reinvite_ack') is not None or d.get('ice_restart_pending'):
             self._incoming_response(req,peer,491,'Request Pending','');return None
-        if d.get('video'):
-            self._incoming_response(req,peer,488,'Video Renegotiation Unsupported','');return None
         if seq<=d.get('remote_seq',-1):
             self._incoming_response(req,peer,500,'CSeq Out Of Order','');return None
         d['remote_seq']=seq
+        if d.get('video'):return self._video_change(req,peer,key,seq,d)
         # Mid-call add-video: the peer offered an active video section and we have none. If the app provides a
         # video port (camera available), accept it; otherwise fall through and answer audio-only below.
         try:
@@ -970,14 +1046,63 @@ class SipClient:
             offered=parse_video(req.body.decode('utf-8','replace')) if self._video_allowed() else None
         except Exception:
             offered=None
-        if (offered and not offered.get('disabled') and offered.get('secure')==bool(self.secure_media)
-                and getattr(self,'video_port_cb',None)):
-            port=None
-            try:port=self.video_port_cb()
-            except Exception:port=None
-            if port:
-                result=self._answer_added_video(req,peer,key,seq,d,offered,int(port))
-                if result is not None:return result
+        if offered and not offered.get('disabled') and offered.get('secure')==bool(self.secure_media):
+            # The peer asks to turn the call into a video call (server doc 分机视频通话 §4): 180 Ringing at once,
+            # then the user accepts or declines on screen; no choice within VIDEO_ASK seconds = declined.
+            trying=self._incoming_response(req,peer,180,'Ringing','')
+            d['video_offer']={'req':req,'peer':peer,'key':key,'seq':seq,'offered':offered,'trying':trying,'deadline':time.monotonic()+self.VIDEO_ASK}
+            return {'event':'video_request'}
+        return self._answer_reinvite_audio(req,peer,key,seq,d)
+
+    VIDEO_ASK=45   # seconds (server doc: the asking side waits at least 45 s after 180)
+
+    def video_request_pending(self):
+        d=getattr(self,'dialog',None);return bool(d and d.get('video_offer'))
+
+    def answer_video_request(self, accept, port=None):
+        """The user's answer to the other side's video request. Accept: our camera opens too (sendrecv).
+        Decline: our camera stays closed, but the other side's picture still comes (recvonly) when we have a
+        video port. Returns True when a video stream now runs (either way)."""
+        d=getattr(self,'dialog',None);ask=d.pop('video_offer',None) if d else None
+        if not ask:return False
+        if port:
+            direction=video_answer_direction(ask['offered'].get('direction','sendrecv'),accept)
+            if direction!='inactive' and self._answer_added_video(ask['req'],ask['peer'],ask['key'],ask['seq'],d,ask['offered'],int(port),direction) is not None:
+                d['video_send']=bool(accept) and video_receives(ask['offered'].get('direction','sendrecv'))
+                return True
+            if direction!='inactive':return False
+        self._answer_reinvite_audio(ask['req'],ask['peer'],ask['key'],ask['seq'],d);return False
+
+    def _video_change(self, req, peer, key, seq, d):
+        """A re-INVITE while video runs: the other side opened or closed its own camera, or held the call.
+        Answered at once: our camera stays as it is. When nobody would send a picture, the video goes."""
+        from .video_h264 import parse_video
+        try:offered=parse_video(req.body.decode('utf-8','replace'))
+        except Exception:offered=None
+        cur=d['video']
+        if offered and not offered.get('disabled'):
+            same=(offered['host'],offered['port'])==(cur['host'],cur['port']) and bool(offered.get('secure'))==bool(cur.get('secure')) and (not offered.get('secure') or offered.get('remote_key')==cur.get('remote_key'))
+            if not same:
+                self._incoming_response(req,peer,488,'Video Renegotiation Unsupported','');return None
+            pdir=offered.get('direction','sendrecv')
+            held=pdir=='inactive'   # hold: the picture pauses, nothing changes about the cameras
+            direction='inactive' if held else video_answer_direction(pdir,d.get('video_send'))
+            if held or direction!='inactive':
+                media_ip=d.get('advertised_media_ip',d['local_ip']);vp=int(d.get('video_port') or 0)
+                video={'index':offered['index'],'local_host':media_ip,'local_port':vp,'rtcp_port':vp+1,'secure_key':d.get('video_local_key'),'direction':direction}
+                res=self._answer_reinvite_audio(req,peer,key,seq,d,video=video)
+                if res is None:return None
+                d['video']=offered
+                if not held:
+                    d['remote_video_send']=video_sends(pdir)   # our own camera stays as it is
+                return {'event':'video_changed'}
+        # the video section goes (port 0), or nobody would send a picture any more
+        res=self._answer_reinvite_audio(req,peer,key,seq,d)
+        if res is None:return None
+        d['video']=None;d['video_send']=False;d['remote_video_send']=False;d['video_port']=None
+        return {'event':'video_removed'}
+
+    def _answer_reinvite_audio(self, req, peer, key, seq, d, video=None):
         ice_restart=False
         try:
             if req.get('content-type').split(';')[0].strip().lower()!='application/sdp':raise ValueError('SDP required')
@@ -1012,7 +1137,7 @@ class SipClient:
             from .video_h264 import answer_layout
             answer=build_audio_sdp(d.get('advertised_media_ip',d['local_ip']),d.get('advertised_media_port',d['rtp_port']),(d['media']['payload_type'],),direction,d['sdp_origin'],d['sdp_version'],secure_key=d['media'].get('local_key'),rtcp_port=d.get('advertised_rtcp_port'),rtcp_host=d.get('advertised_rtcp_host'))
             if self.ice_enabled:answer+=self.ice_agent.attributes()
-            answer=answer_layout(answer,req.body.decode('utf-8')).encode()
+            answer=answer_layout(answer,req.body.decode('utf-8'),video=video).encode()
         except (ValueError,UnicodeError,KeyError,RuntimeError,OSError,TimeoutError) as exc:
             if self.ice_enabled and self.ice_agent and not self.ice_agent.enabled:
                 d['hold_uncertain']=True;d['media_direction']='inactive';d['ice_restart_error']=str(exc)
@@ -1129,63 +1254,82 @@ class SipClient:
         except (OSError,ValueError,TimeoutError) as exc:
             d['hold_uncertain']=True;d['media_direction']='inactive';raise HoldUncertain('保持/恢复结果未确认，请结束通话') from exc
 
-    def add_video(self, video_port, timeout=30):
-        """Upgrade an established voice call to video with an in-dialog re-INVITE that keeps the audio section
-        unchanged (sendrecv) and adds an H.264 m=video section. Returns True when the peer accepted video.
-        A failure leaves the audio call untouched (no hold_uncertain); the caller just stays on audio."""
-        from .sip_server import tag, Message
-        from .video_h264 import video_offer, parse_video
-        d=getattr(self,'dialog',None)
-        if not d or d.get('state')!='confirmed':raise RuntimeError('当前没有已建立的 SIP 通话')
-        if d.get('await_ack') or d.get('reinvite_ack') is not None or d.get('ice_restart_pending'):raise RuntimeError('等待上一项 SIP 应答确认')
-        if d.get('video'):raise ValueError('已在视频通话中')
-        if d.get('local_held') or d.get('hold_uncertain'):raise RuntimeError('通话保持中不能开启视频')
-        if not self._video_allowed():raise ValueError('当前通话不支持视频')
-        vp=int(video_port)
-        if not 1<=vp<=65535 or vp in (int(d['rtp_port']),int(d['rtp_port'])+1):raise ValueError('视频端口无效')
-        video_key=new_key() if self.secure_media else None
+    def _video_reinvite(self, vp, video_key, direction, timeout, cancelable=False, waiting=None):
+        """In-dialog re-INVITE: audio unchanged (sendrecv), our video section on port vp with `direction`
+        (vp 0 = remove video). Returns (status, start, headers, answer text)."""
+        from .sip_server import Message
+        from .video_h264 import video_offer
+        d=self.dialog
         d['cseq']+=1;seq=d['cseq'];d['sdp_version']+=1
         media_ip=d.get('advertised_media_ip',d['local_ip'])
         via=f"SIP/2.0/{self.transport} {hostport(d['local_ip'],self.local_port)};branch=z9hG4bK{secrets.token_hex(10)};rport"
         headers=[('via',via),('max-forwards','70'),('from',d['from']),('to',d['to']),('call-id',d['call_id']),('cseq',f'{seq} INVITE'),('contact',f"<sip:{self.username}@{hostport(d['local_ip'],self.local_port)};transport={self.transport.lower()}>"),('content-type','application/sdp')]
         body=build_audio_sdp(media_ip,d.get('advertised_media_port',d['rtp_port']),(d['media']['payload_type'],),'sendrecv',d['sdp_origin'],d['sdp_version'],secure_key=d['media'].get('local_key'),rtcp_port=d.get('advertised_rtcp_port'),rtcp_host=d.get('advertised_rtcp_host'))
-        body+=video_offer(media_ip,vp,secure_key=video_key,rtcp_port=vp+1)
+        body+=video_offer(media_ip,vp,secure_key=video_key,rtcp_port=vp+1,direction=direction) if vp else video_offer(media_ip,0,direction='inactive')
         packet=Message(f"INVITE {d['target']} SIP/2.0",headers,body.encode()).wire()
-        start,h,rbody,status,peer=self._transaction(packet,time.monotonic()+float(timeout),invite=True,cancelable=False)
+        if cancelable:self.cancel_requested.clear()
+        start,h,rbody,status,peer=self._transaction(packet,time.monotonic()+float(timeout),invite=True,cancelable=cancelable,provisional_callback=(lambda *a:waiting()) if waiting else None)
         ack_headers=[(k,v) for k,v in headers if k not in ('contact','content-type','cseq','to','via')]
         ack_headers.extend([('via',via.split(';branch=')[0]+';branch=z9hG4bK'+secrets.token_hex(10)+';rport'),('to',h.get('to',d['to'])),('cseq',f'{seq} ACK')])
         self.sock.sendto(Message(f"ACK {d['target']} SIP/2.0",ack_headers).wire(),(self.server,self.port))
-        if status!=200:raise RuntimeError(f'对端未接受视频：{status} {start}')
+        d['sdp_template']=body
+        text=rbody.decode('utf-8','replace') if isinstance(rbody,(bytes,bytearray)) else (rbody or '')
+        return status,start,h,text
+
+    def add_video(self, video_port, timeout=60, waiting=None):
+        """Open our camera: a voice call becomes a video call, or (while we only receive the other side's
+        picture) we start sending ours. The other side is asked to open its own camera too; if it does not,
+        it still sees us and we do not see it (answer recvonly). Returns True when a video stream runs.
+        A failure leaves the call as it was."""
+        from .sip_server import tag
+        from .video_h264 import parse_video
+        d=getattr(self,'dialog',None)
+        if not d or d.get('state')!='confirmed':raise RuntimeError('当前没有已建立的 SIP 通话')
+        if d.get('await_ack') or d.get('reinvite_ack') is not None or d.get('ice_restart_pending'):raise RuntimeError('等待上一项 SIP 应答确认')
+        if d.get('video') and d.get('video_send'):raise ValueError('已在视频通话中')
+        if d.get('local_held') or d.get('hold_uncertain'):raise RuntimeError('通话保持中不能开启视频')
+        if not self._video_allowed():raise ValueError('当前通话不支持视频')
+        had=d.get('video')
+        vp=int(d.get('video_port') or 0) if had else int(video_port)
+        if not 1<=vp<=65535 or vp in (int(d['rtp_port']),int(d['rtp_port'])+1):raise ValueError('视频端口无效')
+        video_key=d.get('video_local_key') if had else (new_key() if self.secure_media else None)
+        # 180 = the other side is being asked: wait (at least 45 s), the user may cancel (CANCEL)
+        status,start,h,text=self._video_reinvite(vp,video_key,'sendrecv',timeout,cancelable=True,waiting=waiting)
+        if status==491:raise VideoGlare('对方也在请求')
+        if status==487:raise VideoCancelled('已取消视频请求')
+        if status!=200:
+            warning=h.get('warning','')
+            raise RuntimeError(f'对端未接受视频：{status} {start}'+(f'（{warning}）' if warning else ''))
         if tag(h.get('to',''))!=d['remote_tag']:raise ValueError('视频应答对话不匹配')
-        text=rbody.decode('utf-8') if isinstance(rbody,(bytes,bytearray)) else rbody
         video=parse_video(text)
-        if not video or video.get('disabled'):d['video']=None;return False   # peer answered m=video 0
-        d['video']=video;d['video_local_key']=video_key;d['sdp_template']=body
+        if not video or video.get('disabled') or video.get('direction')=='inactive':
+            d['video']=None;d['video_send']=False;d['remote_video_send']=False;d['video_port']=None;return False   # m=video 0
+        d['video']=video;d['video_local_key']=video_key;d['video_port']=vp
+        d['video_send']=video_receives(video.get('direction','sendrecv'));d['remote_video_send']=video_sends(video.get('direction','sendrecv'))
         return True
 
     def drop_video(self, timeout=30):
-        """Downgrade a video call back to audio with an in-dialog re-INVITE whose audio section is unchanged
-        (sendrecv) and whose video section is offered with port 0 (removed). The local video is torn down by
-        the caller regardless of the answer."""
-        from .sip_server import tag, Message
-        from .video_h264 import video_offer
+        """Close our camera. While the other side still shows its picture we keep receiving it (recvonly);
+        otherwise the video section goes (port 0) and the call is voice only. Returns True when the other side
+        confirmed. Our camera stops regardless of the answer."""
+        from .video_h264 import parse_video
         d=getattr(self,'dialog',None)
         if not d or d.get('state')!='confirmed':raise RuntimeError('当前没有已建立的 SIP 通话')
         if d.get('await_ack') or d.get('reinvite_ack') is not None or d.get('ice_restart_pending'):raise RuntimeError('等待上一项 SIP 应答确认')
         if not d.get('video'):return True   # already audio only
-        d['cseq']+=1;seq=d['cseq'];d['sdp_version']+=1
-        media_ip=d.get('advertised_media_ip',d['local_ip'])
-        via=f"SIP/2.0/{self.transport} {hostport(d['local_ip'],self.local_port)};branch=z9hG4bK{secrets.token_hex(10)};rport"
-        headers=[('via',via),('max-forwards','70'),('from',d['from']),('to',d['to']),('call-id',d['call_id']),('cseq',f'{seq} INVITE'),('contact',f"<sip:{self.username}@{hostport(d['local_ip'],self.local_port)};transport={self.transport.lower()}>"),('content-type','application/sdp')]
-        body=build_audio_sdp(media_ip,d.get('advertised_media_port',d['rtp_port']),(d['media']['payload_type'],),'sendrecv',d['sdp_origin'],d['sdp_version'],secure_key=d['media'].get('local_key'),rtcp_port=d.get('advertised_rtcp_port'),rtcp_host=d.get('advertised_rtcp_host'))
-        body+=video_offer(media_ip,0,direction='inactive')   # m=video 0 -> remove the video stream
-        packet=Message(f"INVITE {d['target']} SIP/2.0",headers,body.encode()).wire()
-        d['video']=None;d['video_local_key']=None   # we stop video locally no matter how the peer answers
+        keep=bool(d.get('remote_video_send'))
+        d['video_send']=False
+        if not keep:d['video']=None;d['remote_video_send']=False   # we stop video locally no matter how the peer answers
+        vp=int(d.get('video_port') or 0) if keep else 0
+        key=d.get('video_local_key')
+        if not keep:d['video_local_key']=None;d['video_port']=None
         try:
-            start,h,rbody,status,peer=self._transaction(packet,time.monotonic()+float(timeout),invite=True,cancelable=False)
-            ack_headers=[(k,v) for k,v in headers if k not in ('contact','content-type','cseq','to','via')]
-            ack_headers.extend([('via',via.split(';branch=')[0]+';branch=z9hG4bK'+secrets.token_hex(10)+';rport'),('to',h.get('to',d['to'])),('cseq',f'{seq} ACK')])
-            self.sock.sendto(Message(f"ACK {d['target']} SIP/2.0",ack_headers).wire(),(self.server,self.port))
+            status,start,h,text=self._video_reinvite(vp,key,'recvonly',timeout)
+            if status==200 and keep:
+                video=parse_video(text)
+                if not video or video.get('disabled') or not video_sends(video.get('direction','sendrecv')):
+                    d['video']=None;d['remote_video_send']=False;d['video_local_key']=None;d['video_port']=None
+                else:d['video']=video
             return status==200
         except (OSError,ValueError,TimeoutError):
             return False
@@ -1217,7 +1361,9 @@ class SipClient:
         """note -> X-LineFacet-Reason, so the server's missed-call message can tell rejected from blacklist etc."""
         self._finish_invite(code, reason, extra=[('x-linefacet-reason', note)] if note else ())
 
-    def answer_incoming(self, local_rtp_port, *, video_port=None):
+    def answer_incoming(self, local_rtp_port, *, video_port=None, send_video=True):
+        """send_video: our camera opens (answered as a video call). False with a video_port: answered with voice,
+        the caller's picture still comes (it chose to show it; we did not agree to show ours)."""
         from .sip_server import tag
         p=self.pending_incoming
         if not p:raise RuntimeError('来电已结束')
@@ -1236,12 +1382,13 @@ class SipClient:
             if self.secure_media:
                 from .secure_media import new_key
                 video_key=new_key()
-            video={**p['video'],'local_host':media_ip,'local_port':int(video_port),'rtcp_port':int(video_port)+1,'secure_key':video_key}
+            video={**p['video'],'local_host':media_ip,'local_port':int(video_port),'rtcp_port':int(video_port)+1,'secure_key':video_key,'direction':video_answer_direction(p['video'].get('direction','sendrecv'),send_video)}
+            if video['direction']=='inactive':video=None;video_key=None
         template=req.body.decode('utf-8')
         if self.ice_enabled:sdp+=self.ice_agent.attributes()
         sdp=answer_layout(sdp,template,video).encode()
         packet=self._finish_invite(200,'OK',sdp,[('x-linefacet-conference','1')] if p.get('conference') else ())
-        self.dialog={'conference':p.get('conference'),'call_id':req.get('call-id'),'local_tag':p['tag'],'remote_tag':tag(req.get('from')),'from':req.get('to')+';tag='+p['tag'],'to':req.get('from'),'target':p['contact'],'cseq':0,'local_ip':local_ip,'media':p['media'],'state':'confirmed','peer':p['peer'],'incoming':True,'await_ack':True,'invite_seq':int(req.get('cseq').split()[0]),'ack_deadline':time.monotonic()+32,'next_200':time.monotonic()+.5,'interval':.5,'answer_packet':packet,'rtp_port':int(local_rtp_port),'advertised_media_ip':media_ip,'advertised_media_port':media_port,'advertised_rtcp_port':self.discovered_rtcp_port,'advertised_rtcp_host':self.discovered_rtcp_host,'sdp_template':template,'video':p.get('video') if video else None,'video_local_key':video_key,'sdp_origin':origin,'sdp_version':1,'local_held':False,'media_direction':'sendrecv','remote_seq':int(req.get('cseq').split()[0]),'hold_acks':{}}
+        self.dialog={'conference':p.get('conference'),'call_id':req.get('call-id'),'local_tag':p['tag'],'remote_tag':tag(req.get('from')),'from':req.get('to')+';tag='+p['tag'],'to':req.get('from'),'target':p['contact'],'cseq':0,'local_ip':local_ip,'media':p['media'],'state':'confirmed','peer':p['peer'],'incoming':True,'await_ack':True,'invite_seq':int(req.get('cseq').split()[0]),'ack_deadline':time.monotonic()+32,'next_200':time.monotonic()+.5,'interval':.5,'answer_packet':packet,'rtp_port':int(local_rtp_port),'advertised_media_ip':media_ip,'advertised_media_port':media_port,'advertised_rtcp_port':self.discovered_rtcp_port,'advertised_rtcp_host':self.discovered_rtcp_host,'sdp_template':template,'video':p.get('video') if video else None,'video_local_key':video_key,'video_port':int(video_port) if video else None,'video_send':bool(video and send_video),'remote_video_send':bool(video and video_sends(p['video'].get('direction','sendrecv'))),'sdp_origin':origin,'sdp_version':1,'local_held':False,'media_direction':'sendrecv','remote_seq':int(req.get('cseq').split()[0]),'hold_acks':{}}
         if self.ice_enabled:self.ice_agent.wait_ready()
         return dict(self.dialog)
 

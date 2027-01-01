@@ -29,7 +29,7 @@ final class Records {
     /** Newest calls and messages for the time before the service has started. */
     static JSONArray newest(Context c,String kind){return readDirect(c,kind,100);}
     static boolean incoming(JSONObject o){String d=o.optString("direction");return d.contains("入")||d.equals("inbound");}
-    static String peer(JSONObject o,boolean message){return message&&incoming(o)?o.optString("source"):o.optString("target");}
+    static String peer(JSONObject o,boolean message){if(message&&!o.optString("group").isEmpty())return Groups.PREFIX+o.optString("group");return message&&incoming(o)?o.optString("source"):o.optString("target");}
     /** 2026-12-26T17:05:09+08:00 as 2026-12-26 17:05:09. */
     static String time(JSONObject o){String t=o.optString("time");return t.length()>=19?t.substring(0,19).replace('T',' '):t;}
     static boolean contains(String query,String... fields){String q=query.trim().toLowerCase(Locale.ROOT);if(q.isEmpty())return true;for(String f:fields)if(f!=null&&f.toLowerCase(Locale.ROOT).contains(q))return true;return false;}

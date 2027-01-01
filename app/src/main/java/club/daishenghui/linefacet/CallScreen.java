@@ -132,6 +132,9 @@ final class CallScreen extends LinearLayout {
         // Video overlay: hidden until a video call is active; fills the screen while the audio UI is hidden.
         videoLayer=new FrameLayout(c);videoLayer.setVisibility(GONE);videoLayer.setBackgroundColor(0xff000000);
         remoteSurface=new SurfaceView(c);videoLayer.addView(remoteSurface,new FrameLayout.LayoutParams(-1,-1));
+        // Over the other side's picture while it has not opened (or has closed) its camera: each side decides
+        // only about its own camera, so we may send ours while seeing nothing of theirs.
+        remoteCover=text("对方没有打开视频",16,SOFT,false);remoteCover.setGravity(Gravity.CENTER);remoteCover.setBackgroundColor(0xff101218);remoteCover.setVisibility(GONE);videoLayer.addView(remoteCover,new FrameLayout.LayoutParams(-1,-1));
         remoteSurface.getHolder().addCallback(new SurfaceHolder.Callback(){
             public void surfaceCreated(SurfaceHolder h){surfReady=true;startDecoder();}
             public void surfaceChanged(SurfaceHolder h,int f,int w,int hh){}
@@ -154,8 +157,8 @@ final class CallScreen extends LinearLayout {
         videoRecord=new Round("录音",R.drawable.ic_call_record,IDLE,vmain,()->{recording=!recording;recordTap=now();host.command("record",recording);callToast(recording?"开始录音，请告知对方":"录音已停止");paint();});
         videoFlip=new Round("翻转",R.drawable.ic_call_flip,IDLE,vmain,this::flipCamera);
         videoPad=new Round("拨号键",R.drawable.ic_call_keypad,IDLE,vmain,()->showVideoKeys(true));
-        videoDowngrade=new Round("切语音",R.drawable.ic_call_video,IDLE,vmain,()->{host.command("drop_video");callToast("正在切回语音…");});videoDowngrade.icon.setContentDescription("关闭视频，切回语音通话");
-        videoCamera=new Round("关摄像头",R.drawable.ic_call_video,IDLE,vmain,this::toggleCamera);videoCamera.icon.setContentDescription("关闭本机摄像头，仍可看到对方");
+        videoDowngrade=new Round("切语音",R.drawable.ic_call_video,IDLE,vmain,()->{host.command("drop_video");callToast("正在切回语音…");});videoDowngrade.icon.setContentDescription("关闭视频，切回语音通话");videoDowngrade.view.setVisibility(GONE);
+        videoCamera=new Round("关闭视频",R.drawable.ic_call_video,IDLE,vmain,this::toggleCamera);videoCamera.icon.setContentDescription("关闭我的视频，对方看不到我，我仍能看到对方");
         videoHangup=new Round("挂断",R.drawable.ic_call_hangup,RED,low?56:64,()->host.command("hangup"));
         videoAdd=new Round("加人",R.drawable.ic_call_add_person,IDLE,vmain,()->host.conference(false));videoAdd.icon.setContentDescription("邀请分机加入，转为多方会议");
         videoPeople=new Round("成员",R.drawable.ic_call_people,IDLE,vmain,()->host.conference(true));videoPeople.icon.setContentDescription("查看会议成员");
@@ -186,17 +189,24 @@ final class CallScreen extends LinearLayout {
     private LayoutParams marginView(int m){LayoutParams p=new LayoutParams(-2,-2);p.setMargins(m,0,m,0);return p;}
     /** Flip front/back; the encoder restarts and emits a fresh keyframe, the preview mirrors the front lens. */
     private void flipCamera(){videoFront=!videoFront;if(encoder!=null)encoder.flip();if(localTexture!=null)localTexture.setScaleX(videoFront?-1:1);videoFlip.set(false,videoFront?"转后置":"转前置","切换前后摄像头");}
-    /** Turn the local camera off/on during a video call: stop the encoder (the camera closes) but keep receiving. */
+    /** 关闭视频 / 打开视频: our own camera only, told to the other side (re-INVITE). Closing ours does not stop
+     *  the other side's picture; opening ours asks the other side to open its own too. */
     private void toggleCamera(){
-        cameraOff=!cameraOff;
-        if(cameraOff){stopEncoder();if(localTexture!=null)localTexture.setVisibility(INVISIBLE);}
-        else{if(localTexture!=null)localTexture.setVisibility(VISIBLE);startEncoder();}
-        paintCamera();
+        if(cameraOff){host.command("add_video");callToast("正在打开视频…");}
+        else{host.command("drop_video");callToast("正在关闭我的视频…");}
     }
     private void paintCamera(){
         videoCamera.icon.setImageResource(cameraOff?R.drawable.ic_call_camera_off:R.drawable.ic_call_video);
-        videoCamera.set(cameraOff,cameraOff?"开摄像头":"关摄像头",cameraOff?"摄像头已关闭，点击开启":"关闭本机摄像头，仍可看到对方");
-        videoFlip.enable(!cameraOff);set(videoHint,cameraOff?"摄像头已关闭":videoHint.getText().toString());
+        videoCamera.set(cameraOff,cameraOff?"打开视频":"关闭视频",cameraOff?"我的视频已关闭，点击打开":"关闭我的视频，对方看不到我，我仍能看到对方");
+        videoFlip.enable(!cameraOff);
+    }
+    private TextView remoteCover;private boolean remoteOn=true;
+    /** Which way pictures go now: we send (our camera on) / we receive (the other side's camera on). */
+    private void applyDirections(boolean send,boolean recv,String time){
+        if(!videoOn)return;
+        if(cameraOff==send){cameraOff=!send;if(cameraOff){stopEncoder();if(localTexture!=null)localTexture.setVisibility(INVISIBLE);}else{if(localTexture!=null)localTexture.setVisibility(VISIBLE);startEncoder();}paintCamera();}
+        if(remoteOn!=recv){remoteOn=recv;remoteCover.setVisibility(recv?GONE:VISIBLE);}
+        set(videoHint,!recv?"对方没有打开视频，对方能看到你":cameraOff?"你的视频已关闭，对方看不到你":time);
     }
     private void startEncoder(){if(!videoWanted||!texReady||encoder!=null||cameraOff)return;android.graphics.SurfaceTexture st=localTexture.getSurfaceTexture();if(st==null)return;st.setDefaultBufferSize(1280,720);localTexture.setScaleX(videoFront?-1:1);encoder=new H264Encoder();encoder.open(videoFront,new Surface(st));}
     private void stopEncoder(){if(encoder!=null){encoder.release();encoder=null;}}
@@ -228,24 +238,30 @@ final class CallScreen extends LinearLayout {
         boolean locked=ringing&&isLocked();panel.setVisibility(ringing?INVISIBLE:VISIBLE);lockRing.setVisibility(locked?VISIBLE:GONE);tapRing.setVisibility(ringing&&!locked?VISIBLE:GONE);ends.setVisibility(ringing?GONE:VISIBLE);mute.enable(ended.isEmpty());record.enable(ended.isEmpty());
         pad.enable(active);hold.enable(active);if(!active)keypad=false;grid.setVisibility(keypad?INVISIBLE:VISIBLE);keys.setVisibility(keypad?VISIBLE:GONE);
         // “视频” upgrade button: only while a voice call is up and the account allows extension video.
-        videoAllowed=s.optBoolean("video_allowed");boolean canUpgrade=active&&videoAllowed&&!nowVideo;toVideo.view.setVisibility(canUpgrade?VISIBLE:GONE);toVideo.enable(canUpgrade&&ended.isEmpty());
+        videoAllowed=s.optBoolean("video_allowed")&&(Conference.extension(user)||conf!=null);boolean canUpgrade=active&&videoAllowed&&!nowVideo;   // not for outside numbers
+        toVideo.view.setVisibility(canUpgrade?VISIBLE:GONE);toVideo.enable(canUpgrade&&ended.isEmpty());videoWaiting=s.optBoolean("video_waiting");toVideo.set(videoWaiting,videoWaiting?"取消请求":"视频",videoWaiting?"等待对方同意打开视频，点一下取消请求":"切换到视频通话（仅分机互打）");
         // 加人: the server offers conferences and this is an extension call or already a conference. Outside lines: no.
         boolean offered=s.optJSONObject("conference_caps")!=null,canAdd=active&&offered&&ended.isEmpty()&&(conf!=null||Conference.extension(user));
         addPeople.view.setVisibility(canAdd?VISIBLE:GONE);people.view.setVisibility(active&&conf!=null?VISIBLE:GONE);
         videoAdd.view.setVisibility(canAdd?VISIBLE:GONE);videoPeople.view.setVisibility(active&&conf!=null?VISIBLE:GONE);
         View vr=(View)toVideo.view.getParent();if(vr!=null)vr.setVisibility(canUpgrade||canAdd||conf!=null&&active?VISIBLE:GONE);
         paint();paintSpeaker(speakerOn);
-        setVideo(nowVideo,conf!=null?name.getText().toString():contact.isEmpty()?user:contact,time);
+        boolean vsend=s.optBoolean("video_send",true),vrecv=s.optBoolean("video_recv",true);
+        setVideo(nowVideo,vsend,conf!=null?name.getText().toString():contact.isEmpty()?user:contact,time);
+        applyDirections(vsend,vrecv||conf!=null,time);
     }
     /** Switch between the audio layout and the full-screen video layout, starting/stopping the codec. */
-    private void setVideo(boolean on,String who,String time){
+    private void setVideo(boolean on,boolean send,String who,String time){
         if(videoOn!=on){videoOn=on;videoWanted=on;videoLayer.setVisibility(on?VISIBLE:GONE);info.setVisibility(on?GONE:VISIBLE);work.setVisibility(on?GONE:VISIBLE);
-            if(on){cameraOff=false;if(localTexture!=null)localTexture.setVisibility(VISIBLE);VideoLink.active(true);startDecoder();startEncoder();paintCamera();}else{VideoLink.active(false);stopEncoder();stopDecoder();showVideoKeys(false);}}
-        if(on){set(videoName,who);if(!cameraOff)set(videoHint,time);videoFlip.set(false,videoFront?"转后置":"转前置","切换前后摄像头");}
+            // the camera opens only while we send our picture (we may only be receiving the other side's)
+            if(on){cameraOff=!send;remoteOn=true;remoteCover.setVisibility(GONE);if(localTexture!=null)localTexture.setVisibility(send?VISIBLE:INVISIBLE);VideoLink.active(true);startDecoder();startEncoder();paintCamera();}else{VideoLink.active(false);stopEncoder();stopDecoder();showVideoKeys(false);}}
+        if(on){set(videoName,who);videoFlip.set(false,videoFront?"转后置":"转前置","切换前后摄像头");}
     }
     private void showVideoKeys(boolean on){videoKeypad=on;videoKeys.setVisibility(on?VISIBLE:GONE);if(on)vdigits.setText(sent);}
     /** The “视频” button: upgrade a voice call to video (re-INVITE). The engine adds video within the current dialog. */
-    private void askAddVideo(){if(!videoAllowed){callToast("当前通话不支持视频（需分机互打）");return;}host.command("add_video");callToast("正在请求开启视频…");}
+    private boolean videoWaiting;
+    /** Ask the other side to turn on video; while it is being asked ("等待对方同意"), the same button withdraws the request. */
+    private void askAddVideo(){if(!videoAllowed){callToast("当前通话不支持视频（需分机互打）");return;}if(videoWaiting){host.command("video_cancel");callToast("正在取消视频请求…");return;}host.command("add_video");callToast("正在请求开启视频…");}
     private boolean isLocked(){android.app.KeyguardManager k=(android.app.KeyguardManager)getContext().getSystemService(Context.KEYGUARD_SERVICE);return k!=null&&k.isKeyguardLocked();}
     private void paint(){
         mute.icon.setImageResource(muted?R.drawable.ic_call_mic_off:R.drawable.ic_call_mic);mute.set(muted,muted?"已静音":"静音",muted?"已静音，点击取消":"静音");

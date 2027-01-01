@@ -9,7 +9,7 @@ final class Avatars {
     private static final android.util.LruCache<String,Bitmap> cache=new android.util.LruCache<String,Bitmap>(16<<20){@Override protected int sizeOf(String k,Bitmap b){return b.getByteCount();}};
     private Avatars(){}
     /** The contact's picture first, then the institution's logo, then the first letter of the name. */
-    static Face of(Context c,String peer){JSONObject o=Contacts.find(c,peer);if(o!=null)return of(c,o);Brands.Brand b=Brands.find(CallScreen.shortNumber(peer));return b!=null?brand(c,b):new Face(null,"",0xff9a9fba,false);}
+    static Face of(Context c,String peer){if(Groups.is(peer))return Groups.face();JSONObject o=Contacts.find(c,peer);if(o!=null)return of(c,o);Brands.Brand b=Brands.find(CallScreen.shortNumber(peer));return b!=null?brand(c,b):new Face(null,"",0xff9a9fba,false);}
     static Face of(Context c,JSONObject contact){
         Bitmap b=load(c,contact.optString("avatar"));if(b!=null)return new Face(b,"",0,false);
         for(String n:Contacts.numbers(contact)){Brands.Brand x=Brands.find(CallScreen.shortNumber(n));if(x!=null)return brand(c,x);}return letter(contact.optString("name"));

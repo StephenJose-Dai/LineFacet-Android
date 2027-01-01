@@ -144,6 +144,10 @@ LineFacet 使用条款与隐私说明	LineFacet Terms of Use & Privacy Notice
 UDP 不加密，在外网使用时建议先连接 VPN。	UDP isn’t encrypted; connect a VPN first when on an external network.
 改用 UDP 并重拨	Switch to UDP and redial
 正在重新连接	Reconnecting
+对方请求打开视频	The other side asks to turn on video
+接受后会打开摄像头，通话继续；45 秒内不选择视为拒绝。	Accepting turns on your camera; the call goes on. No answer within 45 seconds counts as declined.
+拒绝	Decline
+接受	Accept
 没有摄像头权限，无法开启视频	No camera permission; can’t start video
 SIP 未启动	SIP not started
 已取消	Cancelled
@@ -185,7 +189,9 @@ SIP 未启动	SIP not started
 语音留言	Voicemail
 查看、播放、管理服务器上的语音留言	View, play and manage voicemails on the server
 新建短信	New message
-通话中不能发短信	Can’t send texts during a call
+群	Group
+新建群组（只限分机）	New group (extensions only)
+撤回的附件没有删掉：	The recalled attachment could not be deleted: 
 未连接服务器，暂时不能发送	Not connected to the server; can’t send right now
 正在发送 0/	Sending 0/
 正在发送…	Sending…
@@ -200,6 +206,7 @@ SIP 未启动	SIP not started
 选择联系人	Select contacts
 一次最多发给 	At most per send: 
 确定	OK
+发起群聊	Start a group chat
 删除整个会话…	Delete entire conversation…
 短信记录	Message history
 通话记录	Call history
@@ -224,7 +231,31 @@ SIP 未启动	SIP not started
 只听我方声音	My side only
 只听对方声音	Other side only
 删除…	Delete…
+正在上传	Uploading
+当前账户暂不支持文件短信	This account doesn’t support file texts yet
+文件服务登录失败，请检查账户或密码	File service sign-in failed; check your account or password
+服务器没有返回文件标识	The server returned no file id
+上传失败	Upload failed
+本机已没有这个附件，请重新选择	This attachment is no longer on this device; please choose it again
+语音消息	Voice message
+图片	Picture
+视频	Video
+文件	File
+下载	Download
+另存为…	Save as…
+收藏为表情	Add to stickers
+转发给分机…	Forward to an extension…
+分机号	Extension
+转发给分机	Forward to an extension
+发送	Send
+只能转发给分机号码	Files can only be forwarded to extensions
+已转发	Forwarded
+没有可用的保存位置	Nowhere to save it
 重新发送	Resend
+回复	Reply
+撤回	Recall
+撤回这条消息？所有成员那里都会显示“已撤回”。	Recall this message? Every member will see “recalled”.
+查看已读	Who has read it
 号码	Number
 资料	Info
 编辑	Edit
@@ -282,15 +313,9 @@ SIP 未启动	SIP not started
 ”中	”
 头像保存失败：	Couldn’t save photo: 
 没有可用的图片选择器	No image picker available
-通话中不能发送	Can’t send during a call
-当前账户暂不支持文件短信	This account doesn’t support file texts yet
 没有可用的文件选择器	No file picker available
-正在压缩并上传…	Compressing and uploading…
-正在上传…	Uploading…
+正在压缩视频…	Compressing the video…
 文件过大，最多 	File too large; max 
-文件服务登录失败，请检查账户或密码	File service sign-in failed; check your account or password
-上传失败	Upload failed
-已发送	Sent
 无法读取文件	Cannot read file
 文件标识无效	Invalid file id
 正在下载…	Downloading…
@@ -303,6 +328,7 @@ SIP 未启动	SIP not started
 收藏失败	Save failed
 该表情已失效	Sticker expired
 发送失败	Send failed
+已发送	Sent
 请重新打开联系人，再选一次图片	Reopen the contact and pick the image again
 拖动或双指缩放	Drag or pinch to zoom
 使用	Use
@@ -367,6 +393,7 @@ SIP 账户	SIP account
 骚扰拦截	Call & SMS blocking
 黑名单、短信关键词、拦截记录	Blacklist, text keywords, block log
 自动录制每次通话	Auto-record every call
+回车键发送消息（关闭时回车换行）	Enter sends the message (when off, Enter makes a new line)
 通话灵动岛	Call island
 应用内显示实时通话声纹	Show live call waveform in-app
 后台悬浮灵动岛（需悬浮窗权限）	Background floating island (needs overlay permission)
@@ -394,7 +421,6 @@ SIP 账户	SIP account
 系统铃声选择器不可用，可通过导入选取音频	System ringtone picker unavailable; import an audio file instead
 没有可用的音频文件选择器	No audio file picker available
 日志	Logs
-文件	File
 正在导入音频	Importing audio
 已添加，保存联系人后生效	Added; takes effect after you save the contact
 已添加到铃声列表，请重新选择	Added to the ringtone list; please pick it again
@@ -433,7 +459,6 @@ SIP 账户	SIP account
 已离开	Left
 被移出	Removed
 忙线	Busy
-拒绝	Decline
 无人接听	No answer
 不在线	Offline
 无法加入	Couldn’t join
@@ -457,7 +482,6 @@ SIP 账户	SIP account
 我	me
 主持人	host
 已静音	Muted
-视频	Video
 会议成员	Conference members
 会议室	Meeting room
 结束会议	End conference
@@ -540,6 +564,23 @@ AMR · 最小，约 0.1 MB/分钟	AMR · smallest, ~0.1 MB/min
 图片压缩失败，按原图发送	Image compression failed; sending the original
 视频压缩失败，按原片发送	Video compression failed; sending the original
 音频压缩失败，按原文件发送	Audio compression failed; sending the original file
+(.+) 创建了群组	$1 created the group
+(.+) 把群名改为“(.*)”	$1 renamed the group to “$2”
+(.+) 更新了群公告	$1 updated the group notice
+(.+) 邀请 (.+) 加入了群组	$1 invited $2 to the group
+(.+) 把 (.+) 移出了群组	$1 removed $2 from the group
+(.+) 退出了群组	$1 left the group
+(.+) 成为群主	$1 is now the group owner
+(.+) 成为管理员	$1 is now an administrator
+(.+) 不再是管理员	$1 is no longer an administrator
+(.+) 被解除禁言	$1 may speak again
+(.+) 被禁言	$1 was muted
+(.+) 开启了全员禁言	$1 muted everyone
+(.+) 解除了全员禁言	$1 unmuted everyone
+(.+) 修改了群设置	$1 changed the group settings
+(.+) 修改了群昵称	$1 changed their group nickname
+(.+) 撤回了一条消息	$1 recalled a message
+(.+) 解散了群组	$1 dissolved the group
 已在 (.+) 接听	
 已在 (.+) 拒接	
 此分机已在 (.+) 登录，本机已退出	
@@ -599,19 +640,41 @@ AMR · 最小，约 0.1 MB/分钟	AMR · smallest, ~0.1 MB/min
 最多 	Max 
  字，已超出 	 chars, over by 
  字	 chars
-发送	Send
+回复 	Reply to 
+正在回复 	Replying to 
+，点一下取消	, tap to cancel
+所有人	everyone
+没有麦克风权限，无法录制语音	No microphone permission, can't record
+通话中不能录制语音	Can't record voice during a call
+麦克风无法使用	The microphone can't be used
+正在录音	Recording
+说话时间太短	Too short
 长按收到的图片即可收藏为表情	Long-press a received image to save it as a sticker
 移除这个收藏的表情？	Remove this saved sticker?
  字 · 按 	 chars · billed as 
  条计费	 messages
+ · 免打扰	 · muted
+公告：	Notice: 
+对方是外线号码，只能发文字短信（没有表情、附件和语音）	This is an outside number: text only (no emoji, attachments or voice messages)
+本机不是 SIP 分机，只能发文字短信	This account is not a SIP extension: text only
+这个群组已解散	This group was dissolved
+你已不在这个群聊中	You are no longer in this group
 还没有短信	No messages yet
+已撤回	Recalled
+你	You
+ 撤回了一条消息	 recalled a message
+点此重新发送	tap to send again
 未送达，点此重发	Not delivered—tap to resend
+正在上传…	Uploading…
 对方：	Them: 
 我：	Me: 
 ▶ 收听留言 	▶ Play voicemail 
 ▶ 收听留言	▶ Play voicemail
-  · 点此下载	  · tap to download
-长按图片可收藏为表情	Long-press an image to save it as a sticker
+音频	Audio
+语音消息 	Voice message 
+音频 	Audio 
+视频，点一下播放	Video, tap to play
+图片，点一下查看	Picture, tap to view
 收信人	To
 从联系人中选择	Pick from contacts
 请填写收信人	Enter a recipient
@@ -650,18 +713,22 @@ AMR · 最小，约 0.1 MB/分钟	AMR · smallest, ~0.1 MB/min
 查看会议成员	View conference members
 收起键盘	Hide keypad
 接听	Answer
+对方没有打开视频	The other side has not turned on video
 翻转	Flip
 切语音	Voice only
 正在切回语音…	Switching back to voice…
 关闭视频，切回语音通话	Turn off video and switch back to voice
-关摄像头	Camera off
-关闭本机摄像头，仍可看到对方	Turn off your camera; you can still see the other side
+关闭视频	Turn off video
+关闭我的视频，对方看不到我，我仍能看到对方	Turn off my video: the other side no longer sees me, I still see it
 转后置	Rear
 转前置	Front
 切换前后摄像头	Switch front/rear camera
-开摄像头	Camera on
-摄像头已关闭，点击开启	Camera off—tap to turn on
-摄像头已关闭	Camera off
+正在打开视频…	Turning on video…
+正在关闭我的视频…	Turning off my video…
+打开视频	Turn on video
+我的视频已关闭，点击打开	My video is off; tap to turn it on
+对方没有打开视频，对方能看到你	The other side has not turned on video; it can see you
+你的视频已关闭，对方看不到你	Your video is off; the other side cannot see you
 对方隐藏了号码	The caller hid their number
 邀请您参加会议	invites you to a conference
 人在会议中	in the meeting
@@ -671,7 +738,11 @@ AMR · 最小，约 0.1 MB/分钟	AMR · smallest, ~0.1 MB/min
 通话保持 · 	On hold · 
  · ● 录音中	 · ● recording
 已接通	Connected
+取消请求	Cancel request
+等待对方同意打开视频，点一下取消请求	Waiting for the other side to accept video; tap to withdraw
+等待对方同意	Waiting for the other side
 当前通话不支持视频（需分机互打）	This call doesn’t support video (extension-to-extension only)
+正在取消视频请求…	Withdrawing the video request…
 正在请求开启视频…	Requesting video…
 已静音，点击取消	Muted—tap to unmute
 录音中	Recording
@@ -702,6 +773,7 @@ SIP 引擎未启动	SIP engine not started
 无法播放提示语音	Can’t play the prompt audio
 改用 UDP 连接	Switch to a UDP connection
 无法播放	Can’t play
+群聊	Group
  条新短信）	 new texts)
 无法播放短信提示音	Can’t play the text alert tone
 请开启定位	Please turn on location
@@ -719,6 +791,15 @@ SIP 引擎未启动	SIP engine not started
 离线	Offline
 拒接	Decline
 结束	Ended
+发送的附件无法保存到本机	Couldn't keep a copy of the attachment
+正在加载…	Loading…
+加载失败	Couldn't load
+无法显示这张图片	Can't show this picture
+无法播放这个视频	Can't play this video
+无法写入下载文件夹	Can't write to Downloads
+已下载到“下载/LineFacet”：	Saved to Download/LineFacet: 
+无法播放这条语音	Couldn't play this voice message
+图片，点一下关闭	Picture, tap to close
 响应过大	Response too large
 上传响应无法解析	Can’t parse the upload response
 上传失败 	Upload failed 
@@ -913,8 +994,81 @@ Linefacet 经典提示	Linefacet classic alert
 留言实时连接中断：	Voicemail live connection dropped: 
 握手失败：	Handshake failed: 
 帧过大	Frame too large
+全员禁言中，只有群主和管理员可以发言	Everyone is muted; only the owner and administrators can write
+你已被禁言	You are muted
+你已被禁言，到 	You are muted until 
+M月d日 HH:mm	MMM d HH:mm
+ 解除	 
+群组消息和成员变动都会保存在服务器上（服务端存档）。	All group messages and member changes are kept on the server (server archive).
+操作失败	Failed
+只有管理员可以新建群组	Only administrators can create groups
+群名（可不填）	Group name (optional)
+成员分机号，用逗号分开	Member extensions, separated by commas
+从联系人选择	Choose from contacts
+新建群组	New group
+创建	Create
+请至少选择一位群成员	Choose at least one member
+外线号码不能加入群聊：	Outside numbers can't join a group: 
+联系人中没有分机号码	No extension numbers in the contacts
+选择群成员	Choose members
+群成员	Members
+添加成员	Add members
+群公告	Group notice
+修改群名	Rename
+我在本群的昵称	My nickname in this group
+关闭消息免打扰	Unmute
+消息免打扰	Mute
+解除全员禁言	Unmute everyone
+全员禁言	Mute everyone
+群设置	Group settings
+转让群主	Transfer ownership
+服务端存档说明	About the server archive
+群组存档	Group archive
+知道了	OK
+退出群聊	Leave group
+你是群主，退出后群主会转给管理员或最早加入的成员。退出这个群聊？	You are the owner; leaving passes ownership to an administrator or the earliest member. Leave the group?
+退出这个群聊？	Leave this group?
+解散群组	Dissolve the group
+解散后所有成员都不能再在这个群里发消息。	After dissolving, nobody can send messages in this group.
+解散	Dissolve
+删除这个群聊	Delete this group
+从本机删除这个群聊？	Delete this group from this phone?
+  · 群主	  · owner
+  · 管理员	  · administrator
+  · 禁言	  · muted
+  · 我	  · me
+取消管理员	Remove administrator
+设为管理员	Make administrator
+解除禁言	Unmute
+禁言…	Mute…
+移出群组	Remove from the group
+把 	Remove 
+ 移出群组？	 from the group?
+移出	Remove
+转让群主给 TA	Make them the owner
+把群主转让给 	Transfer ownership to 
+转让	Transfer
+10 分钟	10 minutes
+1 小时	1 hour
+1 天	1 day
+一直禁言	Mute until lifted
+禁言多久	Mute for how long
+分机号，用逗号分开	Extensions, separated by commas
+群名	Group name
+只有群主和管理员可以邀请成员	Only the owner and administrators can invite members
+新成员可以看到加入前的消息	New members can see earlier messages
+群里没有其他成员	No other members in the group
+转让群主给	Transfer ownership to
+还没有群公告	No notice yet
+群公告（留空为清除）	Group notice (empty to clear)
+发布	Publish
+选择要提醒的人	Who to mention
+已读	Read
+未读	Not read
+消息已读情况	Read by
 短信已读状态无法读取	Can’t read the text read-status
 短信已读状态无法保存	Can’t save the text read-status
+[有人@我] 	[Mentioned] 
 已受理	Accepted
 等待应答	Ringing
 昨天 	Yesterday 
@@ -1044,7 +1198,6 @@ Linefacet 经典提示	Linefacet classic alert
 连接失败，请检查地址和网络	Connection failed; check the address and network
 还没有设置留言服务器	No voicemail server set yet
 点右上角的「设置」填写服务器地址和令牌，就能查看语音留言。	Tap “Settings” at the top-right to enter the server address and token, then you can view voicemails.
-正在加载…	Loading…
 没有语音留言	No voicemail
 有新留言时会自动出现。	New messages appear automatically.
 未听 	Unheard 
@@ -1139,6 +1292,8 @@ x86（32 位）	x86 (32-bit)
 此分机正在	This extension is in a call on
 Messages also go out during a call (server doc 多设备登录 §6).	Messages also go out during a call.
 本端挂断	You hung up
+Messages missed while this device was off (server doc 群组短信 §5), oldest first, 200 at a time.	
+The attachment appears in the conversation as soon as it is chosen, "正在上传" (server doc 文件短信 §4).	
 INVITE 失败：488	
 INVITE 失败：403	
 正在注册	Registering
@@ -1146,6 +1301,7 @@ INVITE 失败：403
 网络已变化，重新注册	Network changed; registering again
 没有可用的 RTP/RTCP 端口对	
 呼出	Outgoing
+[已撤回]	[Recalled]
 已转为会议	Turned into a conference
 正在结束会议…	Ending the conference…
 呼入	Incoming
@@ -1164,10 +1320,14 @@ REGISTER 成功
 呼叫失败：	Call failed: 
 （结束信令未确认）	
 已拒接	Rejected
+服务端没有开启群组功能	The server has no group messaging
+未知的群组操作	Unknown group action
 通话按键 · SIP 	
 当前无法开启视频：没有已接通的通话	
 视频端口分配失败	Couldn’t allocate a video port
-已切回语音	Switched back to voice
+等待对方同意打开视频…	Waiting for the other side to accept video…
+已拒绝视频	Video declined
+没有摄像头权限，已保持语音	No camera permission; staying on voice
 请至少选择一个其他分机	Choose at least one other extension
 正在邀请…	Inviting…
 接通后才能加人	You can add people once the call is connected
@@ -1175,7 +1335,7 @@ REGISTER 成功
 会议操作 	
 当前无通话	No call in progress
 上次程序异常退出（状态待核对）	The app crashed last time (status to be confirmed)
-[文件] 	[File] 
+[语音]	[Voice]
 已注册 · 	
 连接失败，正在自动重试	Connection failed; retrying automatically
 暂时连不上服务器，正在自动重试	Can’t reach the server right now; retrying automatically
@@ -1188,14 +1348,19 @@ REGISTER 成功
 呼叫已结束	Call ended
 挂断未确认：	
 未受理	Not accepted
+消息太长，最多 	The message is too long; at most 
 通话质量 	
-视频已开启	Video on
-对方未接受视频	The other party declined video
-开启视频失败	Couldn’t start video
+视频已结束，继续语音通话	Video ended; the voice call goes on
+对方打开了视频	The other side turned on its video
+对方未同意打开视频，继续语音通话	The other side did not turn on video; the voice call goes on
+已取消视频请求	Video request withdrawn
+已切回语音	Switched back to voice
 会议最多 	Conferences allow at most 
  人（含自己）	
 通话已恢复	Call resumed
+对方取消了视频请求	The other side withdrew the video request
 对方开启了视频	The other party turned on video
+[文件] 	[File] 
 （状态待核对）	
 状态 	
 注册失败	Registration failed
@@ -1208,12 +1373,21 @@ REGISTER 成功
 视频端口分配失败：	
 视频启动失败，转为语音：	
 短信发送失败：	
+群组	Group
+号码类型查询失败：	Checking the number failed: 
+群组已读未同步：	Group read position not synced: 
+上传失败：	Upload failed: 
+视频已开启	Video on
+对方没有打开视频：对方能看到你，你看不到对方	The other side did not turn on video: it can see you, you cannot see it
 开启视频失败：	
-切回语音失败：	
+开启视频失败	Couldn’t start video
+关闭视频失败：	Turning off video failed: 
 转为会议时挂断未确认：	
 自动重新注册成功	Re-registered automatically
 连接不上服务器，正在自动重试	Can’t reach the server; retrying automatically
 远端结束或 ACK 超时	
+对方请求视频通话	The other side asks for video
+视频请求已超时	The video request timed out
 媒体：	
 记录无法加密保存：	
 操作 	
@@ -1226,13 +1400,27 @@ REGISTER 成功
  · 语音地址 	
 媒体关闭异常：	Media close error: 
 录音关闭异常：	Recording close error: 
+未送达：	Not delivered: 
+群组资料读取失败：	Reading the group failed: 
+对方关闭了视频，对方仍能看到你	The other side turned off its video; it can still see you
+对方关闭了视频	The other side turned off its video
+对端未接受视频	The other side did not accept video
+已拒绝打开你的视频：对方看不到你，你能看到对方	You did not turn on your video: the other side cannot see you, you can see it
+没有摄像头权限：对方看不到你，你能看到对方	No camera permission: the other side cannot see you, you can see it
+群组同步失败：	Group sync failed: 
 已拦截来电 	
 有新来电	New incoming call
 信令异常：	
 信令中断，远端状态待核对	
 未发送：	
 发送失败，状态待核对：	
+群组消息补齐失败：	Fetching missed group messages failed: 
+未知原因	unknown reason
+发送失败：	Sending failed: 
 未连接服务器	
+[图片]	[Picture]
+[视频]	[Video]
+[音频]	[Audio]
 正在处理	Processing
 对方振铃	Ringing the other party
 早期媒体	Early media
@@ -1295,6 +1483,19 @@ REGISTER 成功
 超出最近一小时呼叫频率限制	
 消费限额（含预留）	
 超出	
+你已不在这个群组中	You are no longer in this group
+只有群主和管理员可以这样做	Only the owner and administrators can do this
+只有群主可以这样做	Only the group owner can do this
+已超过可以撤回的时间	It is too late to recall this message
+没有这个群组	No such group
+文件不存在	The file does not exist
+消息不存在	The message does not exist
+群组已解散，只能查看	The group was dissolved; it can only be viewed
+消息太长	The message is too long
+群组人数已满	The group is full
+只有分机能加入群组	Only extensions can join groups
+这些号码不是分机，不能加入群组：	These numbers are not extensions and cannot join groups: 
+群主	the owner
 服务热线\\s*[:：]\\s*([^\\n；;]+)	
 机构名称	
 合作中止	
@@ -1388,6 +1589,7 @@ SIP 结束信令未确认，请核对实际时长后结算
 交易编号冲突	
 此通话已经按其他参数结算	
 程序异常中断，请人工核对通话时长	
+One group action (server doc 群组短信 §3): MESSAGE to sip:groups@server. Returns (status, answer body).	
 SIP Digest challenge 缺少 realm 或 nonce	
 不支持服务端要求的 Digest qop	
 不支持的音频编码	
@@ -1446,6 +1648,7 @@ SIP 信令连接已关闭
 通话保持中不能开启视频	
 当前通话不支持视频	This call doesn’t support video
 视频端口无效	
+对方也在请求	The other side is asking too
 视频应答对话不匹配	
 来电已结束	
 RTP 扩展头不完整	
@@ -1472,7 +1675,6 @@ ICE restart 未能确认，媒体已关闭，请结束通话
 保持应答对话不匹配	
 对端未接受保持方向	
 保持/恢复结果未确认，请结束通话	
-对端未接受视频：	
 对端未提供可用视频或端口冲突	
 SIP BYE 失败：	
 注册已失效	
@@ -1492,6 +1694,7 @@ ICE 当前状态不可用
 ICE restart 应答对话标识不匹配	
 ICE restart 不允许隐式更换 SRTP 密钥	
 保持/恢复被拒绝：	
+对端未接受视频：	
 预留 RTP 端口不匹配	
 RTCP 端口不可用：	
 录音提交失败：	

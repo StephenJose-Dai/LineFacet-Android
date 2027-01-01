@@ -108,10 +108,14 @@ class VideoCall(unittest.TestCase):
                 wait(lambda: all(snap(x)['state'] == 'ready' for x in bridges))
                 send(a, 'dial', '101', '', True)
                 wait(lambda: snap(b)['state'] == 'ringing')
-                send(b, 'answer', False)                              # answer audio only, despite video offer
+                send(b, 'answer', False)                              # answer with voice, despite the video offer
                 wait(lambda: all(snap(x)['state'] == 'active' for x in bridges))
                 time.sleep(.4)
-                self.assertFalse(snap(a)['video']); self.assertFalse(snap(b)['video'])  # no video either side
+                # each side decides about its own camera: the callee did not open its camera, so the caller
+                # does not see it; the caller's picture still reaches the callee
+                sa, sb = snap(a), snap(b)
+                self.assertEqual((sa['video_send'], sa['video_recv']), (True, False))
+                self.assertEqual((sb['video_send'], sb['video_recv']), (False, True))
                 send(a, 'hangup'); wait(lambda: all(snap(x)['state'] == 'ready' for x in bridges))
             finally:
                 for x in bridges: x.shutdown()

@@ -105,8 +105,10 @@ class History:
         if 'vnd.linefacet.file+json' in ctype.lower():
             try:
                 import json as _json;d=_json.loads(text)
-                file_meta={k:d[k] for k in ('id','name','kind','mime','size','duration','preview','state','width','height') if k in d}
-                text='[文件] '+str(file_meta.get('name') or file_meta.get('kind') or '文件')
+                file_meta={k:d[k] for k in ('id','name','kind','mime','size','duration','preview','state','width','height','voice','sha256') if k in d}
+                text='[语音]' if file_meta.get('voice') else '[文件] '+str(file_meta.get('name') or file_meta.get('kind') or '文件')
+                if not kw.get('time') and isinstance(d.get('time'),int) and 1500000000<d['time']<4000000000:
+                    kw['time']=dt.datetime.fromtimestamp(d['time']).astimezone().isoformat(timespec='seconds')   # when it was sent
             except Exception:file_meta=None
         why=self.refuse_text(source,text) if direction=='呼入' else ''
         if why:return self.put_blocked('blocked_message',why,source=source,target=destination,direction=direction,account=account,text=text)
@@ -247,7 +249,7 @@ REGISTER_EVERY=45   # also notices a server that restarted quickly and forgot th
 
 class Phone(threading.Thread):
     def __init__(self,history,events,backend=None):
-        super().__init__(daemon=True);self.history=history;self.events=events;self.backend=backend;self.commands=queue.Queue();self.client=None;self.media=None;self.state='offline';self.call=None;self.recording=None;self.started_at=None;self.config={};self.stop_requested=threading.Event();self.cancel_requested=threading.Event();self.action_lock=threading.Lock();self.last_quality=0;self.last_media_error=None;self.want_mute=False;self.want_record=None;self.network_changed=False;self.last_keepalive=0;self.probing=True;self.unanswered=False;self.location_refused=None;self.early=None;self.ringing_at=None;self.rules={};history.refuse_text=lambda sender,body:blocking.text(self.rules,sender,body);history.warn=lambda s:self.log(s,'error');self.video=None;self.videolink=None;self.incoming_video=False;self.camera_ok=False;self.video_live=False;self.upgrade=None;self.call_target='';self.current_conference=None;self.signed_out='';self.seen_messages=[];self.reset_probe()
+        super().__init__(daemon=True);self.history=history;self.events=events;self.backend=backend;self.commands=queue.Queue();self.client=None;self.media=None;self.state='offline';self.call=None;self.recording=None;self.started_at=None;self.config={};self.stop_requested=threading.Event();self.cancel_requested=threading.Event();self.action_lock=threading.Lock();self.last_quality=0;self.last_media_error=None;self.want_mute=False;self.want_record=None;self.network_changed=False;self.last_keepalive=0;self.probing=True;self.unanswered=False;self.location_refused=None;self.early=None;self.ringing_at=None;self.rules={};history.refuse_text=lambda sender,body:blocking.text(self.rules,sender,body);history.warn=lambda s:self.log(s,'error');self.video=None;self.videolink=None;self.incoming_video=False;self.camera_ok=False;self.video_live=False;self.upgrade=None;self.call_target='';self.current_conference=None;self.signed_out='';self.seen_messages=[];self.video_asked=False;self.group_gaps={};self.group_refresh=set();self.purge_files=[];self.video_waiting=False;self.number_kinds={};self.reset_probe()
     def emit(self,kind,*args): self.events.put((kind,args))
     def log(self,s,level='info'):self.emit('log',level,str(s))
     def trace(self,arrow,data):
@@ -260,6 +262,10 @@ class Phone(threading.Thread):
     def submit(self,name,*args):
         if name=='dial':
             with self.action_lock:self.cancel_requested.clear()
+        if name=='video_cancel':
+            # the phone thread is waiting for the answer to our video request: withdraw it (CANCEL)
+            if self.client:self.client.cancel_requested.set()
+            return
         if name in ('hangup','shutdown'):
             with self.action_lock:
                 self.cancel_requested.set()
@@ -295,10 +301,10 @@ class Phone(threading.Thread):
         self.disconnect();self.config=cfg.copy();self.rules=cfg.get('block') or self.rules;self.status('registering','正在注册')
         try:
             self.client=SipClient(cfg['host'],cfg['port'],cfg['user'],cfg['password'],domain=cfg['domain'],transport=cfg['transport'],tls_ca=cfg.get('ca') or None,payloads=(0,8),timeout=5,media_advertise_host=cfg.get('media_host',''),media_advertise_port=cfg.get('media_port',0),secure_media=cfg.get('secure',False))
-            self.signed_out='';self.client.seen_messages=self.seen_messages;self.client.login_id=cfg.get('login_id','')
+            self.signed_out='';self.client.seen_messages=self.seen_messages;self.client.login_id=cfg.get('login_id','');self.client.group_sink=self._group_in
             self.client.communication_archive=self.history;self.client.trace=self.trace;self.client.device=cfg.get('device','');self.client.network=cfg.get('network','');self.client.location=cfg.get('location','')
             self.client.video_port_cb=self._add_video_port   # lets the engine accept a mid-call add-video re-INVITE
-            result=self.client.register(120);self.upgrade=None;self.probing=True;self.unanswered=False;self.reset_probe();self.status('ready',f"已注册 · {cfg['user']} · {cfg['transport']} · SIP {result['status']}");self.log('REGISTER 成功')
+            result=self.client.register(120);self.upgrade=None;self.probing=True;self.unanswered=False;self.reset_probe();self.status('ready',f"已注册 · {cfg['user']} · {cfg['transport']} · SIP {result['status']}");self.log('REGISTER 成功');self.group_sync_due=True
         except UpgradeRequired as e:
             self.version_too_low(e);return
         except OSError as e:
@@ -428,6 +434,7 @@ class Phone(threading.Thread):
     def _vsrc(self):
         """One encoded H.264 access unit from MediaCodec (Annex B) with its presentation time, or None."""
         if not self.videolink:return None
+        if self.video is not None and not self.video.send_on:return None
         au=self.videolink.encodedFrame()
         return (bytes(au),self.videolink.encodedPts()) if au else None
     def _open_video_port(self):
@@ -448,6 +455,7 @@ class Phone(threading.Thread):
         try:
             lk=d.get('video_local_key')
             secure=(lk,v['remote_key']) if v.get('secure') and lk and v.get('remote_key') else None
+            self.video.send_on=bool(d.get('video_send'))   # our camera only while we send our picture
             self.video.start(v,source=self._vsrc,sink=self.videolink.decode,keyframe_request=self.videolink.forceKeyframe,secure=secure)
             self.video.request_keyframe()   # spec §5: ask the peer for a keyframe right after connecting
             self.video_live=True;self.log('视频通话已建立')
@@ -509,9 +517,11 @@ class Phone(threading.Thread):
     def answer(self,video=False):
         if self.state!='ringing':raise RuntimeError('没有待接来电')
         res=None;self.video=None;self.video_front=True
-        vp=self._open_video_port() if (video and self.incoming_video) else None
+        # answered with voice, a video call still shows us the caller's picture (we do not show ours)
+        vp=self._open_video_port() if self.incoming_video else None
         try:
-            p,res=self.reserve();d=self.client.answer_incoming(p,video_port=vp);self.open_media(d,p,res)
+            p,res=self.reserve();d=self.client.answer_incoming(p,video_port=vp,send_video=bool(video));self.open_media(d,p,res)
+            if vp and not d.get('video'):self._drop_video()
             if self.video:self._begin_video(d)
         except Exception as e:self.abort_call(e);raise
         finally:
@@ -583,17 +593,255 @@ class Phone(threading.Thread):
             if request_id:self.emit('message_result',{'request':request_id,'ok':False,'detail':'发送失败，状态待核对：'+str(exc)})
             raise
         finally:self.emit('refresh')
-    def file(self,target,file_id,meta=None,request_id=None):
-        """Send a file message referencing an already-uploaded file id (Java handled the HTTP upload).
-        `meta` is optional display info (name/kind/size) for the local sent bubble only."""
+    # ------------------------------------------------------------------ groups (server doc 群组短信, V26.12.311200+)
+    def group_rows(self):
+        from app.groups import GROUP_ID
+        rows=self.history.every('group')
+        old=[r['id'] for r in rows if not GROUP_ID.fullmatch(str(r.get('gid') or ''))]
+        if old:
+            # groups of the old client-side protocol (26.12.270071) are not used any more
+            self.history.delete(old);rows=[r for r in rows if r['id'] not in old]
+        return rows
+    def groups_caps(self):
+        """What the server allows (text length, recall minutes, who may create), or None without groups."""
+        # groups are for SIP extensions only: an account on an outside number gets no group entry at all
+        if not re.fullmatch(r'[0-9]{1,7}',str(self.config.get('user','') or '')):return None
+        return getattr(self.client,'groups_caps',None) if self.client and self.client.registered else None
+    def _group(self,gid):
+        return next((r for r in self.history.every('group') if r.get('gid')==gid),None)
+    def _save_info(self,info):
+        """Newer server information replaces the stored one (a smaller rev is older)."""
+        from app.groups import newer, is_member
+        gid=str(info.get('id') or '');row=self._group(gid)
+        if not gid:return row
+        if row and not newer(row.get('info'),info):return row
+        me=info.get('me') if isinstance(info.get('me'),dict) else None
+        fields=dict(gid=gid,info=info,name=info.get('name',''),member=is_member(info),dissolved=info.get('state')=='dissolved',quiet=bool(me and me.get('quiet')))
+        if row:self.history.update(row['id'],**fields)
+        else:self.history.put('group',last_seq=0,**fields)
+        self.emit('refresh');return self._group(gid)
+    def _last_seq(self,gid):
+        row=self._group(gid);return int(row.get('last_seq') or 0) if row else 0
+    def _set_last(self,gid,seq):
+        row=self._group(gid)
+        if row and int(seq or 0)>int(row.get('last_seq') or 0):self.history.update(row['id'],last_seq=int(seq))
+    def _group_row(self,gid,seq):
+        return next((r for r in self.history.every('message') if r.get('group')==gid and int(r.get('seq') or 0)==int(seq)),None) if seq else None
+    @staticmethod
+    def _iso(t):
         try:
-            self.require_ready();code=self.client.send_file(target,file_id,meta)
+            t=int(t or 0)
+            return dt.datetime.fromtimestamp(t).astimezone().isoformat(timespec='seconds') if 1500000000<t<4000000000 else None
+        except (TypeError,ValueError,OverflowError,OSError):return None
+    def _archive_group_msg(self,d,mine,*,state='已受理',old=False,row=None):
+        from app import groups
+        me=self.config.get('user','');gid=d['group'];g=self._group(gid);info=(g or {}).get('info') or {}
+        kind=d['kind'];file=d.get('file') if kind=='file' and isinstance(d.get('file'),dict) else None;caption=''
+        if d.get('recalled'):text='[已撤回]';file=None
+        elif kind=='text':text=str(d.get('text') or '')
+        elif kind=='file':
+            k=(file or {}).get('kind','')
+            text='[语音]' if (file or {}).get('voice') else {'image':'[图片]','video':'[视频]','audio':'[音频]'}.get(k,'[文件] '+str((file or {}).get('name') or '文件'))
+            caption=str(d.get('text') or '')
+        else:text=groups.event_text(d,lambda n:groups.member_name(info,n) or n)
+        mention=not mine and groups.mentions_me(d,me)
+        quiet=bool(d.get('quiet')) or bool(g and g.get('quiet'))
+        fields=dict(call_id=str(d.get('id') or ''),account=me,source=str(d.get('from') or ''),source_name=str(d.get('name') or ''),target='group:'+gid,
+                    direction='呼出' if mine else '呼入',text=text,caption=caption,content_type=groups.TYPE,state=state,group=gid,
+                    group_name=str(d.get('group_name') or info.get('name') or '群组'),seq=int(d.get('seq') or 0),mentions=list(d.get('mentions') or []),
+                    all=bool(d.get('all')),mention=mention,muted=bool(mine or old or (quiet and not mention)),event=kind=='event',
+                    reply=d.get('reply') if isinstance(d.get('reply'),dict) else None,recalled=bool(d.get('recalled')),file=file)
+        t=self._iso(d.get('time'))
+        if t:fields['time']=t
+        if row:self.history.update(row,**fields);return row
+        return self.history.put('message',**fields)
+    def _group_in(self,d,old=False):
+        """A message of a group: from a member, from another of our devices (from = us), or from history."""
+        me=self.config.get('user','');gid=d['group']
+        if isinstance(d.get('info'),dict):self._save_info(d['info'])
+        elif not self._group(gid):
+            self._save_info({'id':gid,'name':d.get('group_name',''),'rev':-1,'me':{}});self.group_refresh.add(gid)
+        ev=d.get('event') if d['kind']=='event' else None
+        if ev and ev.get('type')=='recalled':self._recall_local(gid,ev.get('seq'))
+        if self._group_row(gid,d['seq']):return   # already here (group + seq)
+        last=self._last_seq(gid)
+        if last and d['seq']>last+1 and not old:
+            self.group_gaps.setdefault(gid,(time.monotonic()+3,last))   # a missing seq: fetch it if it does not come
+        self._archive_group_msg(d,str(d.get('from'))==me,old=old)
+        self._set_last(gid,d['seq']);self.emit('refresh')
+    def _recall_local(self,gid,seq):
+        row=self._group_row(gid,seq)
+        if not row:return
+        f=row.get('file') or {}
+        if f.get('id'):self.purge_files.append(f['id']);del self.purge_files[:-200]   # the app drops its copy
+        self.history.update(row['id'],text='[已撤回]',caption='',file=None,reply=None,recalled=True);self.emit('refresh')
+    def number_check(self,number,request_id=None):
+        """Is this number one of the server's extensions? (server doc 群组短信 §1: op=number over SIP; needs no
+        file service and works with groups off). The answer goes into number_kinds: True / False, or None when
+        the server could not tell (the app then falls back to the file service's /v1/numbers)."""
+        from app import groups
+        n=str(number or '').strip()
+        if not re.fullmatch(r'[0-9A-Za-z+*#._-]{1,64}',n):return
+        kind=None
+        try:
+            if self.client and self.client.registered:
+                status,body=self.client.group_request(groups.request('number',number=n))
+                ok,data,err=groups.answer(status,body)
+                if ok and isinstance(data.get('extension'),bool):kind=data['extension']
+        except Exception as e:self.log(f'号码类型查询失败：{e}','warn')
+        self.number_kinds[n]=kind
+        if len(self.number_kinds)>500:self.number_kinds.pop(next(iter(self.number_kinds)))
+        self.emit('refresh')
+    def group_op(self,op,params=None,request_id=None):
+        """One group action. Returns the answer; raises RuntimeError with a readable reason."""
+        from app import groups
+        if not self.client or not self.client.registered:raise RuntimeError('请先注册')
+        if not self.groups_caps():raise RuntimeError('服务端没有开启群组功能')
+        if isinstance(params,str):params=json.loads(params or '{}')
+        params=dict(params or {})
+        status,body=self.client.group_request(groups.request(op,**params))
+        ok,data,err=groups.answer(status,body)
+        if isinstance(data.get('group'),dict):self._save_info(data['group'])
+        if not ok:
+            gid=params.get('group')
+            row=self._group(gid) if gid else None
+            if row and status==410:self.history.update(row['id'],dissolved=True,member=False)
+            if row and err=='Not A Member':self.history.update(row['id'],member=False)
+            if status==415:self.client.groups_caps=None
+            self.emit('refresh');raise RuntimeError(groups.error_text(err))
+        self.emit('refresh')
+        return data
+    def group(self,op,params='{}',request_id=None):
+        """An action from the app (rename, notice, add, remove, leave, transfer, admin, mute, settings, nick,
+        quiet, dissolve, info); errors are shown to the user."""
+        if op not in {'info','rename','notice','add','remove','leave','transfer','admin','mute','settings','nick','quiet','dissolve'}:raise ValueError('未知的群组操作')
+        self.group_op(op,params)
+    def group_create(self,name,members,request_id=None):
+        data=self.group_op('create',{'name':str(name or '').strip(),'members':[str(m) for m in members]})
+        g=data.get('group') or {}
+        if g.get('id'):self.emit('group_created',g['id'])
+    def group_send(self,gid,text='',mentions=(),everyone=False,reply=0,file_id='',meta=None,voice=False,request_id=None,tag=''):
+        """A message to a group. Shown here at once; the server's seq and time are filled in from its answer
+        (this device does not get it back). No answer: sent again with the same client_id (no duplicate)."""
+        from app import groups
+        me=self.config.get('user','');text=str(text or '')
+        caps=self.groups_caps() or {}
+        if text and caps.get('text') and len(text)>int(caps['text']):raise RuntimeError(f"消息太长，最多 {caps['text']} 字")
+        params={'group':gid,'client_id':groups.client_id()}
+        if text:params['text']=text
+        mentions=[str(m) for m in mentions or [] if str(m)!='all']
+        if mentions:params['mentions']=mentions
+        if everyone:params['all']=True
+        if reply:params['reply']=int(reply)
+        file=None
+        if file_id:
+            try:info=json.loads(meta) if isinstance(meta,str) and meta else (meta or {})
+            except ValueError:info={}
+            file={k:info[k] for k in ('id','name','kind','mime','size','duration','width','height') if isinstance(info,dict) and k in info};file['id']=file_id
+            if voice:file['voice']=True;params['voice']=True
+            params['file']=file_id
+        quoted=None
+        if reply:
+            r=self._group_row(gid,reply)
+            if r:quoted={'seq':int(reply),'from':r.get('source',''),'name':r.get('source_name',''),'text':r.get('text','')}
+        d={'group':gid,'seq':0,'time':int(time.time()),'from':me,'kind':'file' if file else 'text','text':text,'file':file,'mentions':mentions,'all':bool(everyone),'reply':quoted}
+        shown=self._by_tag(tag)
+        aid=self._archive_group_msg(d,True,state='等待应答',row=shown['id'] if shown else None);self.emit('refresh')
+        try:
+            try:data=self.group_op('send',params)
+            except (OSError,TimeoutError):data=self.group_op('send',params)
+        except Exception as e:
+            self.history.update(aid,state='未送达：'+str(e));self.emit('refresh')
+            if request_id:self.emit('message_result',{'request':request_id,'ok':False,'finished':True,'failed':[str(e)],'detail':str(e)})
+            raise
+        fields=dict(state='已受理',seq=int(data.get('seq') or 0),call_id=str(data.get('id') or ''))
+        t=self._iso(data.get('time'))
+        if t:fields['time']=t
+        self.history.update(aid,**fields);self._set_last(gid,fields['seq']);self.emit('refresh')
+        if request_id:self.emit('message_result',{'request':request_id,'ok':True,'finished':True,'failed':[],'detail':'已发送'})
+    def group_file(self,gid,file_id,meta=None,voice=False,text='',request_id=None,tag=''):
+        self.group_send(gid,text,file_id=file_id,meta=meta,voice=bool(voice),request_id=request_id,tag=tag)
+    def group_recall(self,gid,seq,request_id=None):
+        self.group_op('recall',{'group':gid,'seq':int(seq)});self._recall_local(gid,seq)
+    def group_read(self,gid,seq,request_id=None):
+        try:self.group_op('read',{'group':gid,'seq':int(seq)})
+        except Exception as e:self.log(f'群组已读未同步：{e}','warn')
+    def group_reads(self,gid,seq,request_id=None):
+        data=self.group_op('reads',{'group':gid,'seq':int(seq)})
+        self.emit('group_reads',{'group':gid,'seq':int(seq),'read':data.get('read') or [],'unread':data.get('unread') or []})
+    def group_forget(self,gid,request_id=None):
+        """Remove a group we are no longer in (its messages are deleted like a conversation)."""
+        row=self._group(gid)
+        if row and not row.get('member'):self.history.delete([row['id']]);self.emit('refresh')
+    def _catch_up(self,gid,after):
+        """Messages missed while this device was off (server doc 群组短信 §5), oldest first, 200 at a time."""
+        for _ in range(50):
+            data=self.group_op('history',{'group':gid,'after':int(after),'limit':200})
+            msgs=[m for m in (data.get('messages') or []) if isinstance(m,dict)]
+            from app.groups import parse_incoming
+            for m in msgs:
+                m.setdefault('group',gid)
+                d=parse_incoming(json.dumps(m,ensure_ascii=False))
+                if d:self._group_in(d,old=True);after=max(int(after),d['seq'])
+            if not data.get('more') or not msgs:break
+    def group_sync(self,request_id=None):
+        """After signing in: every group, and whatever this device has not got yet."""
+        if not self.groups_caps():return
+        after=None
+        for _ in range(100):
+            data=self.group_op('list',{'after':after} if after else {})
+            gs=[g for g in (data.get('groups') or []) if isinstance(g,dict) and g.get('id')]
+            for info in gs:
+                self._save_info(info);me=info.get('me') if isinstance(info.get('me'),dict) else None
+                if not me:continue
+                last=self._last_seq(info['id']);first=int(me.get('first') or 1)
+                if int(info.get('seq') or 0)>last:self._catch_up(info['id'],max(last,first-1))
+            if not data.get('more') or not gs:break
+            after=gs[-1]['id']
+    def _group_upkeep(self):
+        """A seq missing for 3 seconds is fetched; groups first seen from a message get their information."""
+        now=time.monotonic()
+        for gid,(deadline,after) in list(self.group_gaps.items()):
+            if now>=deadline:
+                del self.group_gaps[gid]
+                try:self._catch_up(gid,after)
+                except Exception as e:self.log(f'群组消息补齐失败：{e}','warn')
+        while self.group_refresh:
+            gid=self.group_refresh.pop()
+            try:self.group_op('info',{'group':gid})
+            except Exception as e:self.log(f'群组资料读取失败：{e}','warn')
+    def _by_tag(self,tag):
+        return next((r for r in self.history.every('message') if tag and r.get('tag')==tag),None)
+    def file_begin(self,target,tag,meta='{}',request_id=None):
+        """The attachment appears in the conversation as soon as it is chosen, "正在上传" (server doc 文件短信 §4)."""
+        try:info=json.loads(meta) if isinstance(meta,str) else dict(meta or {})
+        except ValueError:info={}
+        me=self.config.get('user','');file={k:info[k] for k in ('name','kind','size','voice','duration') if k in info};file['tag']=tag
+        target=str(target)
+        if target.startswith('group:'):
+            self.history.put('message',account=me,source=me,target=target,direction='呼出',text='[文件] '+str(file.get('name') or ''),content_type='application/vnd.linefacet.group+json',state='正在上传',group=target[6:],file=file,tag=tag,muted=True,seq=0)
+        else:
+            self.history.put('message',account=me,source=me,target=target,direction='呼出',text='[文件] '+str(file.get('name') or ''),content_type='application/vnd.linefacet.file+json',state='正在上传',file=file,tag=tag)
+        self.emit('refresh')
+    def file_begin_again(self,tag,request_id=None):
+        row=self._by_tag(tag)
+        if row:self.history.update(row['id'],state='正在上传');self.emit('refresh')
+    def file_failed(self,tag,reason='',request_id=None):
+        row=self._by_tag(tag)
+        if row:self.history.update(row['id'],state='上传失败：'+str(reason or '未知原因'));self.emit('refresh')
+    def file(self,target,file_id,meta=None,request_id=None,tag='',voice=False):
+        """Send a file message referencing an already-uploaded file id (Java handled the HTTP upload).
+        `meta` is display info (name/kind/size) for the sent bubble; `tag` is the bubble shown while uploading."""
+        row=self._by_tag(tag)
+        try:
+            self.require_registered();code=self.client.send_file(target,file_id,meta,voice=bool(voice),archive_id=row['id'] if row else None)
             ok=200<=code<300
             detail=f'SIP {code} '+('已受理' if ok else '未受理')
             self.log('FILE '+detail)
             if request_id:self.emit('message_result',{'request':request_id,'ok':ok,'detail':detail})
         except Exception as exc:
             if isinstance(exc,OSError) and self.client:self.client.refresh_due_at=0
+            if row:self.history.update(row['id'],state='发送失败：'+str(exc))
             if request_id:self.emit('message_result',{'request':request_id,'ok':False,'detail':'发送失败，状态待核对：'+str(exc)})
             raise
         finally:self.emit('refresh')
@@ -610,20 +858,73 @@ class Phone(threading.Thread):
         if self.media:self.media.set_speaker_mute(v)
     def volume(self,v):
         if self.media:self.media.set_volume(v)
+    def _sync_video(self,d):
+        """Follow the other side opening or closing its camera (or removing video) while the call runs."""
+        if not d:return
+        recv=bool(d.get('video') and d.get('remote_video_send'))
+        if self.video is not None and self.video_live:
+            if not d.get('video'):
+                self._drop_video();self.emit('detail','视频已结束，继续语音通话');self.emit('refresh');return
+            self.video.send_on=bool(d.get('video_send'))
+            if recv and not getattr(self,'_was_recv',False):
+                try:self.video.request_keyframe()
+                except Exception:pass
+                self.emit('detail','对方打开了视频');self.emit('refresh')
+            elif not recv and getattr(self,'_was_recv',False):
+                self.emit('detail','对方关闭了视频，对方仍能看到你' if d.get('video_send') else '对方关闭了视频');self.emit('refresh')
+        self._was_recv=recv
     def add_video(self,request_id=None):
-        """Upgrade the current voice call to video (re-INVITE). A failure keeps the call on audio."""
+        """Open our camera (re-INVITE): a voice call becomes a video call, or, while we only see the other side,
+        we start showing ourselves. The other side is asked to open its camera too. A failure keeps the call as it was."""
         if self.state!='active' or not self.client or not getattr(self.client,'dialog',None):
             self.log('当前无法开启视频：没有已接通的通话','warn');return
-        if self.video:return
+        d0=self.client.dialog
+        if self.video and d0.get('video_send'):return
         if not self.video_ready():self.emit('detail','当前通话不支持视频（需分机互打）');return
-        vp=self._open_video_port()
+        receiving=bool(self.video and d0.get('video'))
+        vp=self.video.port if receiving else self._open_video_port()
         if not vp:self.emit('detail','视频端口分配失败');return
+        from app.sip import VideoGlare, VideoCancelled
+        d=self.client.dialog;self.video_front=True
+        def waiting():
+            self.video_waiting=True;self.emit('detail','等待对方同意打开视频…');self.emit('refresh')
         try:
-            d=self.client.dialog;self.video_front=True
-            if self.client.add_video(vp) and d.get('video'):self._begin_video(d);self.emit('detail','视频已开启')
-            else:self._drop_video();self.emit('detail','对方未接受视频')
+            for attempt in (0,1):
+                try:
+                    ok=self.client.add_video(vp,waiting=waiting);break
+                except VideoGlare:
+                    if attempt:raise
+                    time.sleep(1.5)   # the other side asked at the same moment: once more
+            if ok and d.get('video'):
+                if receiving and self.video_live:self.video.send_on=True
+                else:self._begin_video(d)
+                self._was_recv=bool(d.get('remote_video_send'))
+                self.emit('detail','视频已开启' if d.get('remote_video_send') else '对方没有打开视频：对方能看到你，你看不到对方')
+            else:self._drop_video();self.emit('detail','对方未同意打开视频，继续语音通话')
+        except VideoCancelled:
+            if not receiving:self._drop_video()
+            self.emit('detail','已取消视频请求')
         except Exception as e:
-            self._drop_video();self.log(f'开启视频失败：{e}','warn');self.emit('detail','开启视频失败')
+            if not receiving:self._drop_video()
+            self.log(f'开启视频失败：{e}','warn');self.emit('detail','对方未同意打开视频，继续语音通话' if '对端未接受视频' in str(e) else '开启视频失败')
+        finally:
+            self.video_waiting=False;self.emit('refresh')
+    def video_answer(self,accept,request_id=None):
+        """The user's answer to the peer's video request."""
+        c=self.client;self.video_asked=False
+        if not c or not self.media or not c.video_request_pending():return
+        # declined (or no camera permission): our camera stays closed, but the other side's picture still comes
+        yes=bool(accept and self.camera_ok)
+        vp=self._open_video_port() if self.video is None and self.video_ready() else None
+        self.video_front=True
+        try:
+            if vp and c.answer_video_request(yes,vp):
+                self._begin_video(c.dialog);self._was_recv=bool(c.dialog.get('remote_video_send'))
+                self.emit('detail','视频已开启' if yes else ('已拒绝打开你的视频：对方看不到你，你能看到对方' if accept is False or not accept else '没有摄像头权限：对方看不到你，你能看到对方'));self.emit('refresh');return
+        except Exception as e:self.log(f'开启视频失败：{e}','warn')
+        self._drop_video()
+        if c.video_request_pending():c.answer_video_request(False)
+        self.emit('detail','已拒绝视频' if not accept else '没有摄像头权限，已保持语音');self.emit('refresh')
     def camera(self,on,request_id=None):
         """Told by the app whether the camera permission is granted, so the engine may accept an incoming add-video."""
         self.camera_ok=bool(on)
@@ -631,9 +932,15 @@ class Phone(threading.Thread):
         """Downgrade the current video call back to audio (re-INVITE). Local video is always torn down."""
         if self.state!='active' or not self.client or not getattr(self.client,'dialog',None):return
         if not self.video:return
+        d=self.client.dialog
         try:self.client.drop_video()
-        except Exception as e:self.log(f'切回语音失败：{e}','warn')
-        finally:self._drop_video();self.emit('detail','已切回语音')
+        except Exception as e:self.log(f'关闭视频失败：{e}','warn')
+        finally:
+            if d.get('video') and self.video:
+                # the other side still shows its picture: we keep seeing it, it no longer sees us
+                self.video.send_on=False;self.emit('detail','你的视频已关闭，对方看不到你')
+            else:self._drop_video();self.emit('detail','已切回语音')
+            self.emit('refresh')
     # ---- server-mixed conference (extensions only) ----
     def conference_info(self):
         """The conference of the current or ringing call: {id, owner, room, members[]} or None."""
@@ -715,6 +1022,11 @@ class Phone(threading.Thread):
                 self.unanswered=False;self.reset_probe();self.status('offline','连接不上服务器，正在自动重试');self.log(str(e),'warn')
         if c.signed_out and not self.call:self.after_call(c);return
         if not c.registered:return
+        if getattr(self,'group_sync_due',False) and not self.call:
+            self.group_sync_due=False
+            try:self.group_sync()
+            except Exception as e:self.log(f'群组同步失败：{e}','warn')
+        if self.group_gaps or self.group_refresh:self._group_upkeep()
         if self.call:self.current_conference=self.conference_info() or self.current_conference
         if self.call and c.transport=='UDP' and c.sock and time.monotonic()-self.last_keepalive>=25:
             # RFC 5626 keep-alive during a call; while idle, watch_server() keeps the router mapping open.
@@ -725,9 +1037,17 @@ class Phone(threading.Thread):
                 self.finish(elsewhere_text(*where) if where else '远端结束或 ACK 超时');self.after_call(c);return
             d=getattr(c,'dialog',None)
             if d:self.media.set_media_direction(d.get('media_direction','sendrecv'))
+            # The peer asks for video: the call screen shows accept / decline; no answer in time = declined.
+            if self.video_asked and d and not d.get('video_offer'):
+                self.video_asked=False;self.emit('detail','对方取消了视频请求');self.emit('refresh')
+            if d and d.get('video_offer'):
+                if not self.video_asked:self.video_asked=True;self.emit('detail','对方请求视频通话');self.emit('video_request');self.emit('refresh')
+                if time.monotonic()>=d['video_offer']['deadline']:
+                    c.answer_video_request(False);self.video_asked=False;self.emit('detail','视频请求已超时');self.emit('refresh')
             # The peer added video mid-call and the engine accepted it (reserving our port): start streaming.
             if d and d.get('video') and self.video is not None and not self.video_live:
                 self._begin_video(d);self.emit('detail','对方开启了视频');self.emit('refresh')
+            self._sync_video(d)
             if self.media.last_error and self.media.last_error!=self.last_media_error:self.last_media_error=self.media.last_error;self.log('媒体：'+self.last_media_error,'warn')
             if time.monotonic()-self.last_quality>=1:
                 self.last_quality=time.monotonic();q=self.media.quality_snapshot();self.emit('quality',q);self.log_quality(q);self.emit('timer',int(time.monotonic()-self.started_at))

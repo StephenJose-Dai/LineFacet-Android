@@ -9,7 +9,7 @@ final class Chats {
     static final int LIMIT=500,PEOPLE=20;
     private Chats(){}
     /** The same for 13800138000, +8613800138000 and sip:13800138000@server. */
-    static String key(String peer){return Numbers.hidden(peer)?"":Numbers.key(peer);}
+    static String key(String peer){if(Groups.is(peer))return peer;return Numbers.hidden(peer)?"":Numbers.key(peer);}
     static List<Chat> group(List<JSONObject> newestFirst,JSONObject read){
         Map<String,Chat> all=new LinkedHashMap<>();for(JSONObject o:newestFirst){String peer=Records.peer(o,true),key=key(peer);Chat c=all.get(key);if(c==null)all.put(key,c=new Chat(key,CallScreen.shortNumber(peer)));c.messages.add(o);if(Records.incoming(o)&&time(o).compareTo(readUntil(read,key))>0)c.unread++;}
         return new ArrayList<>(all.values());
@@ -27,8 +27,15 @@ final class Chats {
     static synchronized void markRead(Context c,Chat chat){if(chat.unread==0)return;try{read(c).put(chat.key,time(chat.last()));}catch(JSONException ignored){}chat.unread=0;store(c);}
     /** Parts of an SMS; an emoji counts as two characters. */
     static int parts(String text){int n=text.length();return n<=70?1:(n+66)/67;}
+    /** The line shown for a message in the list: in a group, who wrote it, and [有人@我]. */
+    static String preview(Context c,JSONObject o){
+        String t=o.optString("text");if(o.optString("group").isEmpty()||o.optBoolean("event"))return t;
+        String who=Records.incoming(o)?Contacts.label(c,o.optString("source")):"";if(Records.incoming(o)&&who.isEmpty())who=CallScreen.shortNumber(o.optString("source"));
+        return (o.optBoolean("mention")?Lang.L("[有人@我] "):"")+(Records.incoming(o)?who+": ":"")+t;
+    }
     static boolean sent(JSONObject o){return o.optString("state").contains("已受理");}
-    static boolean sending(JSONObject o){return o.optString("state").equals("等待应答");}
+    static boolean sending(JSONObject o){String s=o.optString("state");return s.equals("等待应答")||s.equals("正在上传");}
+    static boolean uploading(JSONObject o){return o.optString("state").equals("正在上传");}
     /** 16:15, 昨天 16:15, 12月24日 or 2025年12月25日. full: always with the time of day. */
     static String when(JSONObject o,String today,String yesterday,boolean full){
         String t=time(o);if(t.length()<16)return t;String day=t.substring(0,10),clock=t.substring(11,16);if(day.equals(today))return clock;if(day.equals(yesterday))return "昨天 "+clock;

@@ -143,6 +143,8 @@ class VideoSession:
             raise RuntimeError('没有可用的视频 RTP/RTCP 端口对')
         self.port = base; self.rtcp_port = base + 1
         self.stop = threading.Event(); self.threads = []; self.paused = False; self.error = ''
+        # False while our camera is off: the other side's picture still comes in (each side decides for itself)
+        self.send_on = True
         self.ssrc = secrets.randbits(32); self.peer_ssrc = 0; self.srtp = None
 
     def start(self, peer, source, sink=None, keyframe_request=None, secure=None, pt=PT):
@@ -175,7 +177,7 @@ class VideoSession:
             seq = secrets.randbelow(65536)
             try:
                 while not self.stop.is_set():
-                    item = None if self.paused else source()
+                    item = None if (self.paused or not self.send_on) else source()
                     if item:
                         au, pts = item if isinstance(item, tuple) else (item, None)
                         nals = list(h264.iter_nals(au)) if au else []

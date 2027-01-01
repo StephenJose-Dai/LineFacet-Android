@@ -95,7 +95,7 @@ final class VoicemailPage extends LinearLayout {
     private void card(String title,String text,String button,Runnable run){
         LinearLayout c=a.column();c.setBackground(a.bg(Color.WHITE,18));c.setPadding(a.dp(16),a.dp(16),a.dp(16),a.dp(16));
         a.add(c,a.txt(title,16,INK,true),-1,-2);a.gap(c,6);TextView t=a.txt(text,14,SECOND,false);t.setLineSpacing(a.dp(3),1);a.add(c,t,-1,-2);
-        if(button!=null){a.gap(c,12);TextView b=a.action(button,Color.WHITE,ACCENT,run);b.setPadding(a.dp(26),0,a.dp(26),0);a.add(c,b,-2,a.dp(42));}
+        if(button!=null){a.gap(c,12);TextView b=a.action(button,Color.WHITE,ACCENT,run);b.setPadding(a.dp(26),0,a.dp(26),0);a.add(c,b,-2,42);}
         listBox.addView(c,new LayoutParams(-1,-2));
     }
     private LinearLayout row(JSONObject o){

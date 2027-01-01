@@ -19,10 +19,10 @@ import java.util.List;
  * The newer change wins as a whole; the server tells the other devices with a MESSAGE
  * application/vnd.linefacet.settings+json, and REGISTER 200 carries X-LineFacet-Settings: version=N.
  * Synced: ringtone, message tone, waiting tone, key tones, auto-record, language, blocking rules and the
- * voicemail connection (not its token). Sounds imported on one phone stay on that phone.
+ * voicemail connection (not its token), and whether Enter sends a message. Sounds imported on one phone stay on that phone.
  */
 final class SettingsSync implements SharedPreferences.OnSharedPreferenceChangeListener {
-    private static final List<String> KEYS = Arrays.asList("tone_ring", "tone_sms", "tone_wait", "piano_keys", "record", "lang",
+    private static final List<String> KEYS = Arrays.asList("tone_ring", "tone_sms", "tone_wait", "piano_keys", "record", "lang", "enter_sends",
             Blocker.ON, Blocker.CALLS, Blocker.SMS, Blocker.HIDDEN, Blocker.STRANGERS, Blocker.NUMBERS, Blocker.WORDS,
             "vm_scheme", "vm_host", "vm_port", "vm_realtime", "vm_rt_port");
     private static SettingsSync instance;
@@ -66,7 +66,7 @@ final class SettingsSync implements SharedPreferences.OnSharedPreferenceChangeLi
         b.put("numbers", new JSONArray(Blocker.list(app, Blocker.NUMBERS))).put("words", new JSONArray(Blocker.list(app, Blocker.WORDS)));
         return new JSONObject().put("ringtone", p.getString("tone_ring", "builtin:0")).put("sms_tone", p.getString("tone_sms", "builtin:0"))
                 .put("wait_tone", p.getString("tone_wait", "builtin:0")).put("key_tones", p.getBoolean("piano_keys", true))
-                .put("auto_record", p.getBoolean("record", false)).put("language", p.getString("lang", "auto")).put("blocking", b).put("voicemail", vm);
+                .put("auto_record", p.getBoolean("record", false)).put("language", p.getString("lang", "auto")).put("enter_sends", p.getBoolean("enter_sends", false)).put("blocking", b).put("voicemail", vm);
     }
 
     private static boolean builtin(String id) { return id.equals("silent") || id.matches("builtin:[0-9]{1,3}"); }
@@ -78,6 +78,7 @@ final class SettingsSync implements SharedPreferences.OnSharedPreferenceChangeLi
         }
         if (s.has("key_tones")) e.putBoolean("piano_keys", s.optBoolean("key_tones", true));
         if (s.has("auto_record")) e.putBoolean("record", s.optBoolean("auto_record", false));
+        if (s.has("enter_sends")) e.putBoolean("enter_sends", s.optBoolean("enter_sends", false));
         String lang = s.optString("language", ""); if (Arrays.asList("auto", "simp", "trad", "en").contains(lang)) e.putString("lang", lang);
         JSONObject b = s.optJSONObject("blocking");
         if (b != null) {
