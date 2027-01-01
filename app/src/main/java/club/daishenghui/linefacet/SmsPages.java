@@ -127,12 +127,14 @@ final class SmsPages {
             empty=a.txt("",14,SECOND,false);empty.setGravity(Gravity.CENTER);box.addView(empty,new FrameLayout.LayoutParams(-1,a.dp(120)));addView(box,new LayoutParams(-1,0,1));// emoji between SIP extensions; attachments, stickers and voice also need the server's file service
             boolean ext=!noReply&&a.extensionChat(peer),rich=ext&&(group?a.hasFileService():a.fileSmsEnabled(peer));
             String silenced=group?Groups.muted(a,g):"";
-            composer=noReply||!silenced.isEmpty()?null:new Composer(a,key,s->{if(group)a.sendGroupText(peer,s,this.composer.takeMentions(),this.composer.takeReply());else a.sendSms(Collections.singletonList(peer),s);},ext,rich?()->a.sendFile(peer):null,rich?id->a.sendSticker(peer,id):null,rich?(wav,secs)->a.sendVoice(peer,wav,secs):null);
+            composer=noReply||!silenced.isEmpty()?null:new Composer(a,key,this::send,ext,rich?()->a.sendFile(peer):null,rich?id->a.sendSticker(peer,id):null,rich?(wav,secs)->a.sendVoice(peer,wav,secs):null);
             if(composer!=null&&!ext&&!group){TextView plain=a.txt(a.ownExtension()?"对方是外线号码，只能发文字短信（没有表情、附件和语音）":"本机不是 SIP 分机，只能发文字短信",12,SECOND,false);plain.setPadding(a.dp(14),a.dp(4),a.dp(14),0);a.add(this,plain,-1,-2);}
             if(composer!=null){if(group){composer.mentionsIn(Groups.id(peer));composer.limit=Groups.textLimit();}a.add(this,composer,-1,-2);}
             else if(group){TextView gone=a.txt(!silenced.isEmpty()&&!noReply?silenced:g!=null&&g.optBoolean("dissolved")?"这个群组已解散":"你已不在这个群聊中",14,SECOND,false);gone.setGravity(Gravity.CENTER);gone.setPadding(0,a.dp(14),0,a.dp(14));a.add(this,gone,-1,-2);}
         }
         private int readSent;
+        /** The send button: to the group (with the people picked after @ and the quoted message) or to the number. */
+        private void send(String s){if(group)a.sendGroupText(peer,s,composer.takeMentions(),composer.takeReply());else a.sendSms(Collections.singletonList(peer),s);}
         /** Something is being written: rebuilding the page now would be in the way (the draft is kept anyway). */
         boolean typing(){return composer!=null&&composer.text.hasFocus()&&composer.text.length()>0;}
         /** 回复 from the message menu: the quoted message shows above the text box. */
