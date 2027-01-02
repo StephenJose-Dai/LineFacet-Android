@@ -290,7 +290,7 @@ final class CallScreen extends LinearLayout {
     static String shortNumber(String peer){return Numbers.user(peer);}
     private static void set(TextView t,String s){String v=Lang.L(s);if(!v.contentEquals(t.getText()))t.setText(v);}
     private LinearLayout table(Round[][] rows){LinearLayout out=new LinearLayout(getContext());out.setOrientation(VERTICAL);for(Round[] r:rows){LinearLayout line=new LinearLayout(getContext());for(Round b:r)line.addView(b.view,new LayoutParams(0,-1,1));out.addView(line,new LayoutParams(-1,0,1));}return out;}
-    private void callToast(String s){Toast.makeText(getContext(),Lang.L(s),Toast.LENGTH_SHORT).show();}
+    private void callToast(String s){if(s==null||s.trim().isEmpty())return;Toast.makeText(getContext(),Lang.L(s),Toast.LENGTH_SHORT).show();}
     private TextView text(String s,float size,int color,boolean bold){TextView t=new TextView(getContext());t.setText(Lang.L(s));t.setTextSize(size);t.setTextColor(color);t.setShadowLayer(dp(3),0,dp(1),0x99000000);if(bold)t.setTypeface(Typeface.DEFAULT,Typeface.BOLD);return t;}
     private Drawable circle(int color){GradientDrawable g=new GradientDrawable();g.setShape(GradientDrawable.OVAL);g.setColor(color);return g;}
     private Drawable pill(int color){GradientDrawable g=new GradientDrawable();g.setCornerRadius(dp(24));g.setColor(color);return g;}

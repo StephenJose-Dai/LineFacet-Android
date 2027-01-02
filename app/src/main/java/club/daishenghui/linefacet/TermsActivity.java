@@ -5,7 +5,7 @@ import java.io.*;
 /** Shown before the first use and after important changes. Until it is accepted, nothing connects to the network. Also opened from About, for reading only. */
 public final class TermsActivity extends Activity {
     /** Raise when the text in res/raw/terms.txt changes in an important way; everybody is then asked again. */
-    static final int VERSION=11;
+    static final int VERSION=12;
     private static final int INK=0xff202445,SECOND=0xff666b8c,ACCENT=0xff634af1;
     static boolean accepted(Context c){return c.getSharedPreferences("linefacet",MODE_PRIVATE).getInt("terms_version",0)>=VERSION;}
     private int dp(float x){return (int)(getResources().getDisplayMetrics().density*x+.5f);}
@@ -25,16 +25,13 @@ public final class TermsActivity extends Activity {
     private void accept(){
         getSharedPreferences("linefacet",MODE_PRIVATE).edit().putInt("terms_version",VERSION).putLong("terms_time",System.currentTimeMillis()).putBoolean("location_asked",true).putBoolean("notificationAsked",true).putBoolean("phoneAsked",true).commit();
         // One agreement covers everything; Android still shows its own question for each permission, one after the other.
-        java.util.List<String> need=new java.util.ArrayList<>();for(String p:permissions())if(checkSelfPermission(p)!=android.content.pm.PackageManager.PERMISSION_GRANTED)need.add(p);
+        // 同意 grants all of them; whether Android really did is checked afterwards (PermissionActivity).
+        java.util.List<String> need=PermissionActivity.missingPermissions(this);
         if(need.isEmpty())open();else requestPermissions(need.toArray(new String[0]),1);
     }
-    private static java.util.List<String> permissions(){
-        java.util.List<String> all=new java.util.ArrayList<>(java.util.Arrays.asList(android.Manifest.permission.ACCESS_FINE_LOCATION,android.Manifest.permission.ACCESS_COARSE_LOCATION,android.Manifest.permission.RECORD_AUDIO,android.Manifest.permission.READ_PHONE_STATE));
-        if(Build.VERSION.SDK_INT>=26)all.add(android.Manifest.permission.READ_PHONE_NUMBERS);
-        if(Build.VERSION.SDK_INT>=33)all.add(android.Manifest.permission.POST_NOTIFICATIONS);return all;
-    }
     @Override public void onRequestPermissionsResult(int r,String[] p,int[] result){super.onRequestPermissionsResult(r,p,result);open();}
-    private void open(){if(isFinishing())return;startActivity(new Intent(this,MainActivity.class));finish();}
+    /** Login page only with every permission granted; otherwise the 授权检查 page says what is missing. */
+    private void open(){if(isFinishing())return;startActivity(new Intent(this,PermissionActivity.allGranted(this)?MainActivity.class:PermissionActivity.class));finish();}
     /** Also stops a service left running by an earlier version. */
     private void decline(){if(PhoneService.instance!=null)PhoneService.instance.disconnectAndStop();else KeepAlive.online(this,false);finishAndRemoveTask();}
     private TextView text(String s,float size,int color,boolean bold){TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(color);if(bold)t.setTypeface(Typeface.DEFAULT,Typeface.BOLD);return t;}

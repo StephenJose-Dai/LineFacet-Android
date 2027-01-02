@@ -11,8 +11,6 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
-import android.location.Address;
-import android.location.Geocoder;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
@@ -51,7 +49,9 @@ import java.util.regex.Pattern;
  * 位置 (like WeChat): send where I am as a message, or share my live position with one extension.
  *
  * A sent location is an ordinary text message, readable anywhere (also by an old client or a phone's SMS app):
- * <pre>[位置] 名称\n地址\nhttps://uri.amap.com/marker?position=经度,纬度&name=名称&coordinate=wgs84</pre>
+ * <pre>[位置] 名称\n地址\nhttps://apis.map.qq.com/uri/v1/marker?marker=coord:纬度,经度;title:名称;addr:地址&coord_type=1&referer=LineFacet</pre>
+ * (Tencent Maps; older messages carry an AMap link, still read). Names come from the Tencent location service,
+ * whose key is put in at build time from a GitHub secret (BuildConfig.TENCENT_KEY), never in the source.
  * and LineFacet shows it as a card with a small map. Live sharing goes over SIP MESSAGE
  * application/vnd.linefacet.location+json (docs/server/实时位置共享.md); nothing of it is stored.
  */
@@ -73,22 +73,27 @@ final class Locations {
 
     static final class Place { double lat, lon; String name = "", address = ""; }
     private static final Pattern LINK = Pattern.compile("https://uri\\.amap\\.com/marker\\?position=(-?[0-9.]+),(-?[0-9.]+)(?:&name=([^&\\s]*))?[^\\s]*");
+    private static final Pattern TLINK = Pattern.compile("https://apis\\.map\\.qq\\.com/uri/v1/marker\\?marker=coord:(-?[0-9.]+),(-?[0-9.]+)(?:;title:([^;&\\s]*))?[^\\s]*");
 
     static String text(Place p) {
         String name = p.name.isEmpty() ? Lang.L("我的位置") : p.name;
-        String enc;
-        try { enc = URLEncoder.encode(name, "UTF-8").replace("+", "%20"); } catch (Exception e) { enc = ""; }
-        return "[位置] " + name + "\n" + (p.address.isEmpty() ? coords(p.lat, p.lon) : p.address) + "\n"
-                + String.format(Locale.ROOT, "https://uri.amap.com/marker?position=%.6f,%.6f&name=%s&coordinate=wgs84&callnative=0", p.lon, p.lat, enc);
+        String addr = p.address.isEmpty() ? coords(p.lat, p.lon) : p.address;
+        return "[位置] " + name + "\n" + addr + "\n"
+                + String.format(Locale.ROOT, "https://apis.map.qq.com/uri/v1/marker?marker=coord:%.6f,%.6f;title:%s;addr:%s&coord_type=1&referer=LineFacet", p.lat, p.lon, enc(name), enc(addr));
     }
+    private static String enc(String s) { try { return URLEncoder.encode(s, "UTF-8").replace("+", "%20"); } catch (Exception e) { return ""; } }
 
     /** A location message, or null for any other text. */
     static Place parse(String text) {
         if (text == null || !text.startsWith("[位置]")) return null;
-        Matcher m = LINK.matcher(text);
-        if (!m.find()) return null;
         Place p = new Place();
-        try { p.lon = Double.parseDouble(m.group(1)); p.lat = Double.parseDouble(m.group(2)); } catch (NumberFormatException e) { return null; }
+        Matcher m = TLINK.matcher(text);
+        boolean tencent = m.find();
+        if (!tencent) { m = LINK.matcher(text); if (!m.find()) return null; }
+        try {
+            double a = Double.parseDouble(m.group(1)), b = Double.parseDouble(m.group(2));
+            if (tencent) { p.lat = a; p.lon = b; } else { p.lon = a; p.lat = b; }
+        } catch (NumberFormatException e) { return null; }
         if (Math.abs(p.lat) > 90 || Math.abs(p.lon) > 180) return null;
         String[] lines = text.substring(0, m.start()).split("\n");
         p.name = lines[0].replaceFirst("^\\[位置]\\s*", "").trim();
@@ -99,7 +104,7 @@ final class Locations {
 
     static String coords(double lat, double lon) { return String.format(Locale.ROOT, "%.5f, %.5f", lat, lon); }
 
-    /** The card inside a message bubble: map, name, address; tap opens a map app (or AMap in the browser). */
+    /** The card inside a message bubble: map, name, address; tap opens a map app (or Tencent Maps in the browser). */
     static View card(MainActivity a, Place p, Runnable longPress) {
         LinearLayout c = a.column();
         c.setBackground(a.bg(Color.WHITE, 16));
@@ -137,7 +142,8 @@ final class Locations {
 
     // ------------------------------------------------------------------ where am I
 
-    /** One fresh position (GNSS or network), or null after about 15 s. Asks for the permission first. */
+    /** Where the phone is, fast: a recent known position (10 min) answers at once, with a second for a better
+     *  one; else the first fix of any provider (network is quick), at most ~10 s. Asks for the permission first. */
     static void fix(MainActivity a, Consumer<Location> done) {
         if (!Position.allowed(a)) { a.toast("请先允许定位权限"); Position.ask(a); done.accept(null); return; }
         if (!Position.on(a)) { a.toast("请先打开手机定位"); Position.turnOn(a); done.accept(null); return; }
@@ -152,58 +158,79 @@ final class Locations {
             done.accept(best[0]);
         };
         try {
-            for (String p : new String[]{LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER}) {
-                if (!m.getAllProviders().contains(p)) continue;
+            for (String p : m.getProviders(true)) {
                 Location last = m.getLastKnownLocation(p);
-                if (last != null && ageMs(last) < 120_000 && (best[0] == null || last.getAccuracy() < best[0].getAccuracy())) best[0] = last;
+                if (last != null && ageMs(last) < 600_000 && (best[0] == null || ageMs(last) < ageMs(best[0]) - 60_000 || last.getAccuracy() < best[0].getAccuracy())) best[0] = last;
+            }
+            long t0 = SystemClock.elapsedRealtime();
+            for (String p : new String[]{LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER, "fused"}) {
+                if (!m.getAllProviders().contains(p) || !m.isProviderEnabled(p)) continue;
                 LocationListener l = loc -> {
-                    if (best[0] == null || loc.getAccuracy() <= best[0].getAccuracy() || ageMs(best[0]) > 30_000) best[0] = loc;
-                    if (loc.getAccuracy() <= 50) finish.run();
+                    if (best[0] == null || loc.getAccuracy() <= best[0].getAccuracy() || ageMs(best[0]) > 60_000) best[0] = loc;
+                    // a good fix ends it; any fix after 3 s too
+                    if (loc.getAccuracy() <= 80 || SystemClock.elapsedRealtime() - t0 > 3000) finish.run();
                 };
                 ls.add(l);
-                if (m.isProviderEnabled(p)) m.requestLocationUpdates(p, 1000, 0, l, Looper.getMainLooper());
+                m.requestLocationUpdates(p, 500, 0, l, Looper.getMainLooper());
             }
         } catch (SecurityException e) { finish.run(); return; }
-        if (best[0] != null && best[0].getAccuracy() <= 30 && ageMs(best[0]) < 20_000) { finish.run(); return; }
-        ui.postDelayed(finish, best[0] != null ? 6000 : 15000);
+        ui.postDelayed(finish, best[0] != null ? 1200 : 10000);
     }
     private static long ageMs(Location l) { return (SystemClock.elapsedRealtimeNanos() - l.getElapsedRealtimeNanos()) / 1_000_000; }
 
-    /** Name and address of a position (the phone's own geocoder; OpenStreetMap when the phone has none). */
+    static boolean hasKey() { return !BuildConfig.TENCENT_KEY.trim().isEmpty(); }
+
+    /** Name and address of a position from the Tencent location service; {"", ""} without a key or an answer
+     *  within 6 s (the coordinates then stay; never "正在查询" for ever). */
     static void name(Context c, double lat, double lon, Consumer<String[]> done) {
-        net.execute(() -> {
-            String name = "", address = "";
-            try {
-                if (Geocoder.isPresent()) {
-                    List<Address> r = new Geocoder(c, Locale.CHINA).getFromLocation(lat, lon, 1);
-                    if (r != null && !r.isEmpty()) {
-                        Address x = r.get(0);
-                        address = x.getAddressLine(0) == null ? "" : x.getAddressLine(0);
-                        name = first(x.getFeatureName(), x.getThoroughfare(), x.getSubLocality(), x.getLocality());
-                        if (name.matches("[0-9\\-号]*")) name = first(x.getThoroughfare() == null ? null : x.getThoroughfare() + (x.getSubThoroughfare() == null ? "" : x.getSubThoroughfare()), x.getSubLocality(), x.getLocality());
-                    }
-                }
-            } catch (Exception e) { AppLog.w("无法查询地址：" + e.getClass().getSimpleName()); }
-            if (address.isEmpty()) try {
-                HttpURLConnection h = (HttpURLConnection) new URL(String.format(Locale.ROOT, "https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&accept-language=zh-CN&lat=%.6f&lon=%.6f", lat, lon)).openConnection();
-                h.setConnectTimeout(6000); h.setReadTimeout(6000);
-                h.setRequestProperty("User-Agent", "LineFacet/" + BuildConfig.VERSION_NAME);
-                try (InputStream in = h.getInputStream()) {
-                    JSONObject o = new JSONObject(new String(readAll(in), "UTF-8"));
-                    address = o.optString("display_name");
-                    name = o.optString("name");
-                    if (name.isEmpty() && !address.isEmpty()) name = address.split(",")[0].trim();
-                    // Nominatim writes small→large with commas; reverse it into the usual Chinese order
-                    String[] parts = address.split(",\\s*");
-                    StringBuilder b = new StringBuilder();
-                    for (int i = parts.length - 1; i >= 0; i--) if (!parts[i].matches("[0-9]{5,6}|中国")) b.append(parts[i]);
-                    if (b.length() > 0) address = b.toString();
-                }
-            } catch (Exception e) { AppLog.w("无法联网查询地址：" + e.getClass().getSimpleName()); }
-            String n = name, ad = address;
-            ui.post(() -> done.accept(new String[]{n, ad}));
-        });
+        final boolean[] answered = {false};
+        Consumer<String[]> once = r -> ui.post(() -> { if (answered[0]) return; answered[0] = true; done.accept(r == null ? new String[]{"", ""} : r); });
+        if (!hasKey()) { once.accept(null); return; }
+        net.execute(() -> once.accept(tencent(lat, lon)));
+        ui.postDelayed(() -> once.accept(null), 6000);
     }
+
+    /** Tencent's reverse geocoder. Parameters sorted by name; with a secret, sig = md5(path?raw-params + SK). */
+    static String geocoderUrl(double lat, double lon, String key, String sk) {
+        double[] g = MapView.gcj(lat, lon);
+        String loc = String.format(Locale.ROOT, "%.6f,%.6f", g[0], g[1]), opts = "address_format=short;radius=300;policy=2;orderby=_distance";
+        String raw = "get_poi=1&key=" + key + "&location=" + loc + "&poi_options=" + opts;
+        String url = "https://apis.map.qq.com/ws/geocoder/v1?get_poi=1&key=" + enc(key) + "&location=" + enc(loc) + "&poi_options=" + enc(opts);
+        if (!sk.isEmpty()) try {
+            byte[] d = java.security.MessageDigest.getInstance("MD5").digest(("/ws/geocoder/v1?" + raw + sk).getBytes("UTF-8"));
+            StringBuilder b = new StringBuilder(); for (byte x : d) b.append(String.format(Locale.ROOT, "%02x", x & 0xff));
+            url += "&sig=" + b;
+        } catch (Exception ignored) {}
+        return url;
+    }
+
+    /** {name, address} from Tencent's answer: the nearest place within 100 m, else its recommended description. */
+    static String[] fromTencent(JSONObject o) {
+        if (o.optInt("status", -1) != 0) { AppLog.w("腾讯位置服务：" + o.optInt("status", -1) + " " + o.optString("message")); return null; }
+        JSONObject r = o.optJSONObject("result"); if (r == null) return null;
+        String address = r.optString("address");
+        org.json.JSONArray pois = r.optJSONArray("pois");
+        JSONObject p = pois == null ? null : pois.optJSONObject(0);
+        if (p != null && p.optDouble("_distance", 1e9) <= 100 && !p.optString("title").isEmpty())
+            return new String[]{p.optString("title"), first(p.optString("address"), address)};
+        JSONObject f = r.optJSONObject("formatted_addresses"), ref = r.optJSONObject("address_reference");
+        String landmark = ref == null ? "" : first(title(ref, "landmark_l2"), title(ref, "street"), title(ref, "town"));
+        return new String[]{first(f == null ? "" : f.optString("recommend"), landmark, address), address};
+    }
+    private static String title(JSONObject ref, String k) { JSONObject x = ref.optJSONObject(k); return x == null ? "" : x.optString("title"); }
+
+    static String[] tencent(double lat, double lon) {
+        try { return fromTencent(getJson(geocoderUrl(lat, lon, BuildConfig.TENCENT_KEY.trim(), BuildConfig.TENCENT_SK.trim()))); }
+        catch (Exception e) { AppLog.w("腾讯位置服务：" + e.getClass().getSimpleName()); return null; }
+    }
+
+    private static JSONObject getJson(String url) throws Exception {
+        HttpURLConnection h = (HttpURLConnection) new URL(url).openConnection();
+        h.setConnectTimeout(4000); h.setReadTimeout(5000);
+        h.setRequestProperty("User-Agent", "LineFacet/" + BuildConfig.VERSION_NAME);
+        try (InputStream in = h.getInputStream()) { return new JSONObject(new String(readAll(in), "UTF-8")); }
+    }
+
     private static String first(String... s) { for (String x : s) if (x != null && !x.trim().isEmpty()) return x.trim(); return ""; }
     private static byte[] readAll(InputStream in) throws java.io.IOException {
         java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream(); byte[] b = new byte[8192]; int n;
@@ -267,7 +294,7 @@ final class Locations {
             name(a, place.lat, place.lon, r -> {
                 if (n != ask[0]) return;
                 place.name = r[0]; place.address = r[1];
-                name.setText(r[0].isEmpty() ? Lang.L("地图上选定的位置") : r[0]);
+                name.setText(!r[0].isEmpty() ? r[0] : hasKey() ? Lang.L("地图上选定的位置") : Lang.L("这个版本没有配置腾讯位置服务，只能显示经纬度"));
                 addr.setText(r[1].isEmpty() ? coords(place.lat, place.lon) : r[1]);
             });
         };
@@ -408,7 +435,7 @@ final class Locations {
     // ------------------------------------------------------------------ the map
 
     /**
-     * A small tile map (AMap raster tiles, which use GCJ-02 inside China; positions are WGS-84 and converted for
+     * A small tile map (Tencent Maps raster tiles, which use GCJ-02 inside China; positions are WGS-84 and converted for
      * drawing). Drag to move, pinch or double-tap to zoom. Tiles are cached in memory.
      */
     static final class MapView extends View {
@@ -552,7 +579,7 @@ final class Locations {
                 Bitmap got = null;
                 try {
                     HttpURLConnection h = (HttpURLConnection) new URL(String.format(Locale.ROOT,
-                            "https://webrd0%d.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x=%d&y=%d&z=%d", 1 + ((x + y) & 3), x, y, zz)).openConnection();
+                            "https://rt%d.map.gtimg.com/tile?z=%d&x=%d&y=%d&type=vector&styleid=3", (x + y) & 3, zz, x, (1 << zz) - 1 - y)).openConnection();
                     h.setConnectTimeout(6000); h.setReadTimeout(8000);
                     try (InputStream in = h.getInputStream()) { got = BitmapFactory.decodeStream(in); }
                 } catch (Exception ignored) {}
@@ -565,7 +592,7 @@ final class Locations {
             return null;
         }
 
-        // WGS-84 → GCJ-02 (AMap tiles) → Web Mercator pixels, and back
+        // WGS-84 → GCJ-02 (Tencent tiles) → Web Mercator pixels, and back
         static double[] world(double lat, double lon, double zoom) {
             double[] g = gcj(lat, lon);
             double s = 256 * Math.pow(2, zoom);

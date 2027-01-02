@@ -9,33 +9,30 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Iterator;
 import java.util.List;
 
 /**
- * The settings every device of this extension shares (phone, desktop…), kept on the Linefacet server:
- * GET/PUT {file service}/v1/settings with the SIP account's Digest credentials, see docs/server/设置同步.md.
- * The newer change wins as a whole; the server tells the other devices with a MESSAGE
- * application/vnd.linefacet.settings+json, and REGISTER 200 carries X-LineFacet-Settings: version=N.
- * Synced: ringtone, message tone, waiting tone, key tones, auto-record, language, blocking rules and the
- * voicemail connection (not its token), and whether Enter sends a message. Sounds imported on one phone stay on that phone.
+ * The settings every device of this extension shares, kept on the Linefacet server (docs/server/设置同步.md):
+ * the SIP engine (app/datasync.py) talks to sip:settings@server; this class turns the app's preferences into the
+ * server's names and back. Each name carries the time the user changed it; the later change wins.
+ *
+ * Names: the common ones (language, key_tone, message_tone, hold_music) and, for what only LineFacet has,
+ * "linefacet.*" (the same on the desktop app). Not synced: passwords, servers, devices, the voicemail connection.
  */
 final class SettingsSync implements SharedPreferences.OnSharedPreferenceChangeListener {
     private static final List<String> KEYS = Arrays.asList("tone_ring", "tone_sms", "tone_wait", "piano_keys", "record", "lang", "enter_sends",
-            Blocker.ON, Blocker.CALLS, Blocker.SMS, Blocker.HIDDEN, Blocker.STRANGERS, Blocker.NUMBERS, Blocker.WORDS,
-            "vm_scheme", "vm_host", "vm_port", "vm_realtime", "vm_rt_port");
+            Blocker.ON, Blocker.CALLS, Blocker.SMS, Blocker.HIDDEN, Blocker.STRANGERS, Blocker.NUMBERS, Blocker.WORDS);
     private static SettingsSync instance;
     private final Context app;
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private volatile boolean applying, running;
-    private int seenVersion = -1;
+    private static volatile boolean applying;
 
     private SettingsSync(Context c) { app = c.getApplicationContext(); }
 
     private static SharedPreferences prefs(Context c) { return c.getSharedPreferences("linefacet", Context.MODE_PRIVATE); }
 
-    /** Once, from the main screen. */
     static SettingsSync get(Context c) {
         if (instance == null) { instance = new SettingsSync(c); prefs(c).registerOnSharedPreferenceChangeListener(instance); }
         return instance;
@@ -43,87 +40,94 @@ final class SettingsSync implements SharedPreferences.OnSharedPreferenceChangeLi
 
     @Override public void onSharedPreferenceChanged(SharedPreferences p, String key) {
         if (applying || key == null || !KEYS.contains(key)) return;
-        p.edit().putLong("settings_changed_at", System.currentTimeMillis()).apply();
-        ui.removeCallbacks(pushSoon); ui.postDelayed(pushSoon, 2000);
+        ui.removeCallbacks(pushSoon); ui.postDelayed(pushSoon, 1000);   // a run of changes goes once
     }
-
-    private FileSms client;
-    private final Runnable pushSoon = () -> run(client);
-
-    /** Called with every snapshot: syncs after signing in and whenever the server reports another version. */
-    void watch(FileSms c, int serverVersion) {
-        if (c == null) return;
-        client = c;
-        if (serverVersion != seenVersion) { seenVersion = serverVersion; run(c); }
-    }
-
-    private JSONObject local() throws JSONException {
-        SharedPreferences p = prefs(app);
-        JSONObject vm = new JSONObject().put("scheme", p.getString("vm_scheme", "http")).put("host", p.getString("vm_host", ""))
-                .put("port", p.getString("vm_port", "8766")).put("realtime", p.getString("vm_realtime", "ws")).put("realtime_port", p.getString("vm_rt_port", ""));
-        JSONObject b = new JSONObject();
-        for (String k : new String[]{Blocker.ON, Blocker.CALLS, Blocker.SMS, Blocker.HIDDEN, Blocker.STRANGERS}) b.put(k.substring(6), Blocker.is(app, k));
-        b.put("numbers", new JSONArray(Blocker.list(app, Blocker.NUMBERS))).put("words", new JSONArray(Blocker.list(app, Blocker.WORDS)));
-        return new JSONObject().put("ringtone", p.getString("tone_ring", "builtin:0")).put("sms_tone", p.getString("tone_sms", "builtin:0"))
-                .put("wait_tone", p.getString("tone_wait", "builtin:0")).put("key_tones", p.getBoolean("piano_keys", true))
-                .put("auto_record", p.getBoolean("record", false)).put("language", p.getString("lang", "auto")).put("enter_sends", p.getBoolean("enter_sends", false)).put("blocking", b).put("voicemail", vm);
-    }
+    private final Runnable pushSoon = this::push;
 
     private static boolean builtin(String id) { return id.equals("silent") || id.matches("builtin:[0-9]{1,3}"); }
 
-    private void apply(JSONObject s) {
-        SharedPreferences.Editor e = prefs(app).edit();
-        for (String[] k : new String[][]{{"ringtone", "tone_ring"}, {"sms_tone", "tone_sms"}, {"wait_tone", "tone_wait"}}) {
-            String v = s.optString(k[0], ""); if (builtin(v)) e.putString(k[1], v);   // a sound only another device has is skipped
+    /** The synced settings as the server names them. */
+    static JSONObject items(Context c) throws JSONException {
+        SharedPreferences p = prefs(c);
+        JSONObject o = new JSONObject();
+        String lang = p.getString("lang", "auto");
+        o.put("language", lang.equals("simp") ? "zh-CN" : lang.equals("trad") ? "zh-TW" : lang.equals("en") ? "en-US" : JSONObject.NULL);
+        o.put("key_tone", p.getBoolean("piano_keys", true));
+        String ring = p.getString("tone_ring", "builtin:0"), sms = p.getString("tone_sms", "builtin:0"), wait = p.getString("tone_wait", "builtin:0");
+        o.put("message_tone", !sms.equals("silent"));
+        o.put("hold_music", !wait.equals("silent"));
+        // a sound imported on this phone exists only here: not sent
+        if (builtin(ring)) o.put("linefacet.ringtone", ring);
+        if (builtin(sms) && !sms.equals("silent")) o.put("linefacet.message_ringtone", sms);
+        if (builtin(wait) && !wait.equals("silent")) o.put("linefacet.wait_tone", wait);
+        o.put("linefacet.auto_record", p.getBoolean("record", false));
+        o.put("linefacet.enter_sends", p.getBoolean("enter_sends", false));
+        JSONObject b = new JSONObject();
+        for (String k : new String[]{Blocker.ON, Blocker.CALLS, Blocker.SMS, Blocker.HIDDEN, Blocker.STRANGERS}) b.put(k.substring(6), Blocker.is(c, k));
+        b.put("numbers", new JSONArray(Blocker.list(c, Blocker.NUMBERS))).put("words", new JSONArray(Blocker.list(c, Blocker.WORDS)));
+        o.put("linefacet.blocking", b);
+        return o;
+    }
+
+    private static String text(Object v) { return v == null || v == JSONObject.NULL ? "null" : v.toString(); }
+
+    /** Every setting with the time the user last changed it (0: never here) to the SIP engine, which sends what changed. */
+    void push() {
+        try {
+            SharedPreferences p = prefs(app);
+            JSONObject now = items(app), last = new JSONObject(p.getString("sync_values", "{}")), times = new JSONObject(p.getString("sync_times", "{}"));
+            long t = System.currentTimeMillis() / 1000;
+            JSONObject out = new JSONObject();
+            for (Iterator<String> it = now.keys(); it.hasNext(); ) {
+                String k = it.next();
+                if (last.has(k) && !text(last.opt(k)).equals(text(now.opt(k)))) times.put(k, t);
+                out.put(k, new JSONObject().put("value", now.opt(k)).put("time", times.optLong(k, 0)));
+            }
+            p.edit().putString("sync_values", now.toString()).putString("sync_times", times.toString()).apply();
+            PhoneService s = PhoneService.instance;
+            if (s != null) s.command("settings_local", new JSONArray().put(out.toString()).put(Contacts.account(app)));
+        } catch (JSONException e) { AppLog.w("设置同步失败", e); }
+    }
+
+    /** Settings another device changed (name → value; null = removed). Applying them sends nothing back. */
+    void apply(JSONObject items) {
+        SharedPreferences p = prefs(app);
+        SharedPreferences.Editor e = p.edit();
+        Object v;
+        if ((v = items.opt("language")) instanceof String) {
+            String l = (String) v; String to = l.equals("zh-CN") ? "simp" : l.equals("zh-TW") ? "trad" : l.equals("en-US") ? "en" : null;
+            if (to != null) e.putString("lang", to);
         }
-        if (s.has("key_tones")) e.putBoolean("piano_keys", s.optBoolean("key_tones", true));
-        if (s.has("auto_record")) e.putBoolean("record", s.optBoolean("auto_record", false));
-        if (s.has("enter_sends")) e.putBoolean("enter_sends", s.optBoolean("enter_sends", false));
-        String lang = s.optString("language", ""); if (Arrays.asList("auto", "simp", "trad", "en").contains(lang)) e.putString("lang", lang);
-        JSONObject b = s.optJSONObject("blocking");
+        if ((v = items.opt("key_tone")) instanceof Boolean) e.putBoolean("piano_keys", (Boolean) v);
+        if ((v = items.opt("linefacet.ringtone")) instanceof String && builtin((String) v)) e.putString("tone_ring", (String) v);
+        tone(e, p, items, "message_tone", "linefacet.message_ringtone", "tone_sms");
+        tone(e, p, items, "hold_music", "linefacet.wait_tone", "tone_wait");
+        if ((v = items.opt("linefacet.auto_record")) instanceof Boolean) e.putBoolean("record", (Boolean) v);
+        if ((v = items.opt("linefacet.enter_sends")) instanceof Boolean) e.putBoolean("enter_sends", (Boolean) v);
+        JSONObject b = items.optJSONObject("linefacet.blocking");
         if (b != null) {
-            for (String k : new String[]{Blocker.ON, Blocker.CALLS, Blocker.SMS, Blocker.HIDDEN, Blocker.STRANGERS}) if (b.has(k.substring(6))) e.putBoolean(k, b.optBoolean(k.substring(6)));
+            for (String k : new String[]{Blocker.ON, Blocker.CALLS, Blocker.SMS, Blocker.HIDDEN, Blocker.STRANGERS})
+                if (b.opt(k.substring(6)) instanceof Boolean) e.putBoolean(k, b.optBoolean(k.substring(6)));
             JSONArray n = b.optJSONArray("numbers"), w = b.optJSONArray("words");
-            if (n != null) e.putString(Blocker.NUMBERS, n.toString()); if (w != null) e.putString(Blocker.WORDS, w.toString());
+            if (n != null) e.putString(Blocker.NUMBERS, n.toString());
+            if (w != null) e.putString(Blocker.WORDS, w.toString());
         }
-        JSONObject vm = s.optJSONObject("voicemail");
-        if (vm != null) for (String[] k : new String[][]{{"scheme", "vm_scheme"}, {"host", "vm_host"}, {"port", "vm_port"}, {"realtime", "vm_realtime"}, {"realtime_port", "vm_rt_port"}}) if (vm.has(k[0])) e.putString(k[1], vm.optString(k[0]));
         applying = true;
         try { e.commit(); } finally { applying = false; }
+        try { p.edit().putString("sync_values", items(app).toString()).apply(); } catch (JSONException ignored) {}
         Blocker.send(app);
+        Lang.init(app);
         AppLog.i("已同步其他设备的设置");
     }
 
-    /** One round off the main thread: fetch, compare, take or send. */
-    private void run(FileSms c) {
-        if (c == null || running) return;
-        running = true;
-        new Thread(() -> {
-            try {
-                SharedPreferences p = prefs(app);
-                long changed = p.getLong("settings_changed_at", 0); int version = p.getInt("settings_version", 0);
-                FileSms.Resp r = c.json("GET", "/v1/settings", null);
-                if (r.code == 405 || r.code == 501) return;   // server without settings sync
-                int serverVersion = 0; long serverAt = 0; JSONObject settings = null;
-                if (r.code == 200) {
-                    JSONObject o = new JSONObject(new String(r.body, StandardCharsets.UTF_8));
-                    serverVersion = o.optInt("version", 0); serverAt = o.optLong("updated_at", 0); settings = o.optJSONObject("settings");
-                } else if (r.code != 404) return;
-                if (settings != null && serverAt > changed && serverVersion != version) {
-                    final JSONObject s = settings; final int v = serverVersion; final long at = serverAt;
-                    ui.post(() -> { apply(s); prefs(app).edit().putInt("settings_version", v).putLong("settings_changed_at", at).apply(); });
-                    return;
-                }
-                if (changed == 0 || (serverVersion == version && serverAt >= changed)) return;
-                JSONObject doc = new JSONObject().put("schema", 1).put("base_version", serverVersion).put("updated_at", changed)
-                        .put("device", DeviceReport.id(app)).put("platform", "android").put("settings", local());
-                FileSms.Resp w = c.json("PUT", "/v1/settings", doc.toString().getBytes(StandardCharsets.UTF_8));
-                if (w.code == 200 || w.code == 201) {
-                    int v = new JSONObject(new String(w.body, StandardCharsets.UTF_8)).optInt("version", serverVersion + 1);
-                    p.edit().putInt("settings_version", v).apply();
-                } else if (w.code == 409) { seenVersion = -1; }   // someone was faster: the next snapshot fetches theirs
-            } catch (Exception e) { AppLog.w("设置同步失败", e); }
-            finally { running = false; }
-        }, "linefacet-settings").start();
+    /** on/off (message_tone, hold_music) and which sound (linefacet.*), into one preference. */
+    private static void tone(SharedPreferences.Editor e, SharedPreferences p, JSONObject items, String on, String sound, String key) {
+        Object o = items.opt(on), s = items.opt(sound);
+        if (Boolean.FALSE.equals(o)) { e.putString(key, "silent"); return; }
+        if (s instanceof String && builtin((String) s) && !s.equals("silent")) e.putString(key, (String) s);
+        else if (Boolean.TRUE.equals(o) && p.getString(key, "builtin:0").equals("silent")) e.putString(key, "builtin:0");
     }
+
+    /** Another extension signs in here: its own settings win, nothing of the last one's changes is carried over. */
+    static void forget(Context c) { prefs(c).edit().remove("sync_times").remove("sync_values").apply(); }
 }

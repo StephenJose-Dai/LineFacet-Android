@@ -35,7 +35,7 @@ final class SmsPages {
             voiceKey=icon(R.drawable.ic_msg_voice,"语音消息",this::toggleVoice);
             if(rich&&onVoice!=null)line.addView(voiceKey,new LayoutParams(a.dp(40),a.dp(40)));
             FrameLayout box=new FrameLayout(a);
-            text=new EditText(a);text.setHint(Lang.L("短信"));text.setText(a.draft(draft));text.setTextSize(16);text.setTextColor(INK);text.setHintTextColor(0xffa4a8c0);
+            text=new EditText(a);text.setHint(Lang.L("请输入您要发送的消息"));text.setText(a.draft(draft));text.setTextSize(16);text.setTextColor(INK);text.setHintTextColor(0xffa4a8c0);
             text.setBackground(a.bg(Color.WHITE,10));text.setPadding(a.dp(12),a.dp(9),a.dp(12),a.dp(9));text.setMinHeight(a.dp(40));text.setSingleLine(false);text.setMaxLines(5);text.setVerticalScrollBarEnabled(true);
             box.addView(text,new FrameLayout.LayoutParams(-1,-2,Gravity.CENTER_VERTICAL));
             hold=a.txt("按住 说话",15,INK,true);hold.setGravity(Gravity.CENTER);hold.setBackground(a.bg(Color.WHITE,10));hold.setVisibility(GONE);hold.setContentDescription(Lang.L("按住说话，松开发送，上滑取消"));
@@ -208,6 +208,7 @@ final class SmsPages {
             FrameLayout box=new FrameLayout(a);ListView list=new ListView(a);list.setAdapter(bubbles);list.setDivider(null);list.setSelector(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));list.setStackFromBottom(true);list.setTranscriptMode(AbsListView.TRANSCRIPT_MODE_NORMAL);list.setPadding(a.dp(10),a.dp(8),a.dp(10),a.dp(8));list.setClipToPadding(false);list.setOnItemClickListener((p,v,i,id)->a.messageOptions(shown.get(i)));box.addView(list,new FrameLayout.LayoutParams(-1,-1));
             empty=a.txt("",14,SECOND,false);empty.setGravity(Gravity.CENTER);box.addView(empty,new FrameLayout.LayoutParams(-1,a.dp(120)));addView(box,new LayoutParams(-1,0,1));// emoji between SIP extensions; attachments, stickers and voice also need the server's file service
             boolean ext=!noReply&&a.extensionChat(peer),rich=ext&&(group?a.hasFileService():a.fileSmsEnabled(peer));
+
             String silenced=group?Groups.muted(a,g):"";
             composer=noReply||!silenced.isEmpty()?null:new Composer(a,key,this::send,ext,rich?()->a.sendFile(peer):null,rich?id->a.sendSticker(peer,id):null,rich?(wav,secs)->a.sendVoice(peer,wav,secs):null);
             if(composer!=null&&rich)composer.more(()->a.pickMedia(peer),()->a.takePhoto(peer),()->a.sendFile(peer),ext?()->Locations.menu(a,peer,this::send):null);
@@ -226,7 +227,7 @@ final class SmsPages {
         String senderName(JSONObject o){String src=o.optString("source");String l=Contacts.label(a,src);if(l.isEmpty())l=o.optString("source_name");if(l.isEmpty()&&group)l=Groups.nick(Groups.find(Groups.id(peer)),src);return l.isEmpty()?CallScreen.shortNumber(src):l;}
         void reload(){final int id=++loading;Records.load(a,"message",r->{if(id==loading)received(r);});}
         void received(List<JSONObject> r){
-            List<JSONObject> out=new ArrayList<>();for(Chats.Chat c:Chats.group(r,Chats.read(a)))if(c.key.equals(key)){out.addAll(c.messages);if(a.reading())Chats.markRead(a,c);}
+            List<JSONObject> out=new ArrayList<>();for(Chats.Chat c:Chats.group(r,Chats.read(a)))if(c.key.equals(key)){out.addAll(c.messages);if(a.reading()){Chats.markRead(a,c);if(!group)a.sendReadReceipts(peer,c.messages);}}
             Collections.reverse(out);shown=out;
             // Tell the server how far we have read (op read), so 查看已读 and our other devices agree.
             if(group&&a.reading()){int top=0;for(JSONObject o:out)if(Records.incoming(o))top=Math.max(top,o.optInt("seq"));if(top>readSent){readSent=top;a.groupCmd("group_read",Groups.id(peer),top);}}empty.setText(out.isEmpty()?"还没有短信":"");bubbles.notifyDataSetChanged();
@@ -237,7 +238,7 @@ final class SmsPages {
             @Override public Object getItem(int i){return shown.get(i);}
             @Override public long getItemId(int i){return i;}
             @Override public View getView(int i,View old,ViewGroup parent){
-                Bubble b=old==null?new Bubble():(Bubble)old.getTag();JSONObject o=shown.get(i);boolean in=Records.incoming(o),failed=!in&&!Chats.sent(o)&&!Chats.sending(o);
+                Bubble b=old==null?new Bubble():(Bubble)old.getTag();JSONObject o=shown.get(i);boolean in=Records.incoming(o),queued=!in&&Chats.queued(o),failed=!in&&!Chats.sent(o)&&!Chats.sending(o)&&!queued;
                 // One time for messages that belong together, as in the phone's own app.
                 String t=o.optString("time"),before=i==0?"":shown.get(i-1).optString("time");boolean apart=before.length()<16||t.length()<16||!before.substring(0,15).equals(t.substring(0,15));b.time.setVisibility(apart?VISIBLE:GONE);b.time.setText(Chats.when(o,true));
                 b.text.setText(o.optString("text"));b.text.setBackground(a.bg(in?0xffffffff:MINE,20));b.line.setGravity(in?Gravity.START:Gravity.END);b.state.setGravity(in?Gravity.START:Gravity.END);
@@ -250,7 +251,9 @@ final class SmsPages {
                 b.who.setText(sender);b.who.setGravity(Gravity.START);b.who.setVisibility(group&&in&&!event?VISIBLE:GONE);
                 if(event){b.text.setBackground(a.bg(0x14000000,12));b.text.setTextSize(12);b.text.setTextColor(SECOND);b.line.setGravity(Gravity.CENTER);}else{b.text.setTextSize(16);b.text.setTextColor(INK);}
                 String st=o.optString("state");boolean upFail=st.startsWith("上传失败")||(failed&&file0(o)!=null);
-                b.state.setText(in?"":upFail?(st.contains("：")?st.substring(st.indexOf('：')+1)+"  · ":"")+"点此重新发送":failed?"未送达，点此重发":Chats.uploading(o)?"正在上传…":Chats.sending(o)?"正在发送…":i==shown.size()-1?"已发送":"");
+                // 未读 / 已读 as the server reports them (docs/server/未读已读与离线消息.md); 已发送 without its receipt
+                String sent=o.optBoolean("recalled")?"":o.has("sstate")?(o.optBoolean("read")||"read".equals(o.optString("sstate"))?"已读":o.optBoolean("receipt")?"未读":"已发送"):i==shown.size()-1?"已发送":"";
+                b.state.setText(in?"":queued?Chats.QUEUED:upFail?(st.contains("：")?st.substring(st.indexOf('：')+1)+"  · ":"")+"点此重新发送":failed?(st.startsWith("发送失败")||st.startsWith("已在另一台")?st+"  · 点此重发":"未送达，点此重发"):Chats.uploading(o)?"正在上传…":Chats.sending(o)?"正在发送…":sent);
                 if(upFail)b.state.setOnClickListener(x->a.resendAttachment(o));else b.state.setOnClickListener(null);b.state.setClickable(upFail);b.state.setTextColor(failed?RED:SECOND);b.state.setVisibility(b.state.length()==0?GONE:VISIBLE);b.view.setContentDescription((in?"对方：":"我：")+b.text.getText()+"，"+Chats.when(o,true)+"，"+b.state.getText());
                 // Missed-call notices carry voicemail ids (X-LineFacet-Missed); file messages carry a "file" object.
                 b.vms.removeAllViews();org.json.JSONArray ids=o.optJSONArray("voicemails");JSONObject file=o.optJSONObject("file");boolean any=false;
@@ -272,7 +275,15 @@ final class SmsPages {
                         FrameLayout box=new FrameLayout(a);android.widget.ImageView iv=new android.widget.ImageView(a);android.graphics.Bitmap thumb=a.filePreview(fid);
                         iv.setBackground(a.bg(0xffe8e8ef,14));iv.setAdjustViewBounds(true);iv.setMaxWidth(a.dp(220));iv.setMaxHeight(a.dp(240));iv.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);iv.setClipToOutline(true);
                         if(thumb!=null){iv.setImageBitmap(thumb);box.addView(iv,new FrameLayout.LayoutParams(-2,-2));}else box.addView(iv,new FrameLayout.LayoutParams(a.dp(160),a.dp(120)));
-                        if(kind.equals("video")){TextView play=a.txt("▶",26,Color.WHITE,true);play.setGravity(Gravity.CENTER);play.setBackground(a.oval(0x66000000));box.addView(play,new FrameLayout.LayoutParams(a.dp(52),a.dp(52),Gravity.CENTER));}
+                        if(kind.equals("video")){
+                            // like WeChat: a ring with a triangle in the middle, the length at the bottom right
+                            android.widget.ImageView play=new android.widget.ImageView(a);play.setImageResource(R.drawable.ic_player_play);int pp=a.dp(12);play.setPadding(pp+a.dp(2),pp,pp-a.dp(2),pp);
+                            android.graphics.drawable.GradientDrawable ring=new android.graphics.drawable.GradientDrawable();ring.setShape(android.graphics.drawable.GradientDrawable.OVAL);ring.setColor(0x59000000);ring.setStroke(a.dp(2),Color.WHITE);play.setBackground(ring);
+                            box.addView(play,new FrameLayout.LayoutParams(a.dp(48),a.dp(48),Gravity.CENTER));
+                            int secs=Media.videoSeconds(a,file);
+                            if(secs>=0){TextView len=a.txt(secs/60+":"+String.format(java.util.Locale.ROOT,"%02d",secs%60),12,Color.WHITE,false);len.setShadowLayer(a.dp(2),0,0,0xaa000000);FrameLayout.LayoutParams lp2=new FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM|Gravity.END);lp2.setMargins(0,0,a.dp(8),a.dp(6));box.addView(len,lp2);}
+                            if(thumb==null){iv.setBackground(a.bg(0xff2b2d3a,14));}
+                        }
                         box.setContentDescription(kind.equals("video")?"视频，点一下播放":"图片，点一下查看");box.setOnClickListener(x->{if(kind.equals("video"))Media.playVideo(a,fid,()->a.fileOptions(o));else Media.viewImage(a,fid,()->a.fileOptions(o));});v=box;
                     }else{
                         long sz=file.optLong("size");TextView ft=a.txt("📎  "+(nm.isEmpty()?"文件":nm)+(sz>0?"  ·  "+human(sz):""),14,INK,false);ft.setPadding(a.dp(14),a.dp(10),a.dp(14),a.dp(10));ft.setBackground(a.bg(in?0xffffffff:MINE,16));ft.setMaxWidth(a.dp(250));
@@ -329,6 +340,6 @@ final class SmsPages {
         Flow(MainActivity a){super(a);gap=a.dp(6);}
         @Override protected void onMeasure(int w,int h){int width=MeasureSpec.getSize(w);for(int i=0;i<getChildCount();i++){View v=getChildAt(i);v.measure(v.getLayoutParams().width>0?MeasureSpec.makeMeasureSpec(Math.min(width,v.getLayoutParams().width),MeasureSpec.EXACTLY):MeasureSpec.makeMeasureSpec(width,MeasureSpec.AT_MOST),MeasureSpec.makeMeasureSpec(v.getLayoutParams().height,MeasureSpec.EXACTLY));}setMeasuredDimension(width,place(width,false));}
         @Override protected void onLayout(boolean changed,int l,int t,int r,int b){place(r-l,true);}
-        private int place(int width,boolean really){int x=0,y=0,row=0;for(int i=0;i<getChildCount();i++){View v=getChildAt(i);int w=v.getMeasuredWidth(),h=v.getMeasuredHeight();if(x>0&&x+w>width){x=0;y+=row+gap;row=0;}if(really){int d=(getResources().getDisplayMetrics().density*40>h)?(int)(getResources().getDisplayMetrics().density*40-h)/2:0;v.layout(x,y+d,x+w,y+d+h);}row=Math.max(row,(int)(getResources().getDisplayMetrics().density*40));x+=w+gap;}return y+row;}
+        private int place(int width,boolean really){int x0=getPaddingLeft(),x=x0,y=getPaddingTop(),row=0;width-=getPaddingRight();for(int i=0;i<getChildCount();i++){View v=getChildAt(i);int w=v.getMeasuredWidth(),h=v.getMeasuredHeight();if(x>x0&&x+w>width){x=x0;y+=row+gap;row=0;}if(really){int d=(getResources().getDisplayMetrics().density*40>h)?(int)(getResources().getDisplayMetrics().density*40-h)/2:0;v.layout(x,y+d,x+w,y+d+h);}row=Math.max(row,Math.max(h,(int)(getResources().getDisplayMetrics().density*40)));x+=w+gap;}return y+row+getPaddingBottom();}
     }
 }

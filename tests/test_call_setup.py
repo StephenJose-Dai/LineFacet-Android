@@ -43,7 +43,7 @@ class CallSetup(unittest.TestCase):
     def test_one_text_to_several_people(self):
         def result():return self.snap('1201').get('message_result') or {}
         text='长'*500;self.send('1201','messages',['1202','1203','1202'],text,'g1');self.wait(lambda:result().get('request')=='g1' and result()['finished'])
-        r=result();self.assertEqual((r['done'],r['total'],r['failed']),(3,3,['1203'])) # 1203 is not signed in; the rest still get it
+        r=result();self.assertEqual((r['done'],r['total'],r['failed']),(3,3,['1203'])) # 1203 is not signed in and this test server keeps nothing (a real one answers 202)
         self.wait(lambda:len(self.snap('1202')['messages'])==2);self.assertEqual({m['text'] for m in self.snap('1202')['messages']},{text})
         self.assertEqual([m['target'].split('@')[0].replace('sip:','') for m in self.snap('1201')['messages']],['1202','1203','1202'])
         # Messages also go out while a call rings (server doc 多设备登录 §6); the call is not disturbed.
@@ -191,7 +191,7 @@ class CallSetup(unittest.TestCase):
         config=dict(self.phones['1202'].phone.config);self.send('1202','report','','state=off',False);self.send('1202','disconnect') # as PhoneService.checkLocation()
         self.wait(lambda:self.states()==['ready','offline']);self.assertIn(b'Expires: 0',sent[-1]);self.assertIn(b'X-LineFacet-Location: state=off',sent[-1])
         calls=len(self.snap('1202')['calls']);self.send('1201','dial','1202');self.wait(lambda:self.states()==['ready','offline'] and '失败' in self.snap('1201')['calls'][0]['state'])
-        self.send('1201','message','1202','x','r1');self.wait(lambda:self.snap('1201').get('message_result'));self.assertFalse(self.snap('1201')['message_result']['ok'])
+        self.send('1201','message','1202','x','r1');self.wait(lambda:self.snap('1201').get('message_result'));r=self.snap('1201')['message_result'];self.assertFalse(r['ok']);self.assertIn('发送失败',r['detail'])  # a real server keeps offline messages (202); 480 = no such extension
         s=self.snap('1202');self.assertEqual((len(s['calls']),s['messages']),(calls,[]))
         self.send('1202','connect',config);self.wait(lambda:self.states()==['ready','ready']);self.send('1201','dial','1202');self.wait(lambda:self.states()==['dialing','ringing']);self.send('1201','hangup');self.wait(lambda:self.states()==['ready','ready'])
     def test_position_during_a_call(self):

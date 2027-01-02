@@ -62,8 +62,8 @@ final class Position {
     private static void take(Location l,boolean withBeidou){
         if(every==0||best!=null&&best.distanceTo(l)<=best.getAccuracy()+l.getAccuracy()&&!better(withBeidou,l.getAccuracy(),bestBeidou,best.getAccuracy(),age(best),urgent?FRESH:EVERY*4/5))return;best=l;bestBeidou=withBeidou;PhoneService.report(false);
         if(named!=null&&named.distanceTo(l)<Math.max(30,l.getAccuracy()/2))return;named=l;
-        // The phone's own address service, which some phones do not have.
-        if(Geocoder.isPresent())new Thread(()->{String found="";try{List<Address> a=new Geocoder(app,Locale.CHINA).getFromLocation(l.getLatitude(),l.getLongitude(),1);if(a!=null&&!a.isEmpty()&&a.get(0).getAddressLine(0)!=null)found=a.get(0).getAddressLine(0);}catch(Exception e){AppLog.w("无法查询地址："+e.getClass().getSimpleName());}String text=found;ui.post(()->{if(every==0)return;address=text;PhoneService.report(false);});},"linefacet-address").start();
+        // Tencent location service when this build has its key, else the phone's own address service (some phones have none).
+        if(Locations.hasKey()||Geocoder.isPresent())new Thread(()->{String found="";if(Locations.hasKey()){String[] t=Locations.tencent(l.getLatitude(),l.getLongitude());if(t!=null)found=t[1].isEmpty()?t[0]:t[1]+(t[0].isEmpty()||t[1].contains(t[0])?"":"（"+t[0]+"）");}else try{List<Address> a=new Geocoder(app,Locale.CHINA).getFromLocation(l.getLatitude(),l.getLongitude(),1);if(a!=null&&!a.isEmpty()&&a.get(0).getAddressLine(0)!=null)found=a.get(0).getAddressLine(0);}catch(Exception e){AppLog.w("无法查询地址："+e.getClass().getSimpleName());}String text=found;ui.post(()->{if(every==0)return;address=text;PhoneService.report(false);});},"linefacet-address").start();
     }
     /** For reading out to the operator. */
     static String text(){

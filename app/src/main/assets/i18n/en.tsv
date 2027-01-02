@@ -52,16 +52,15 @@
 没有可以打开地图的应用	No app can open maps
 请先允许定位权限	Please allow location access first
 请先打开手机定位	Please turn on location first
-[0-9\\-号]*	
-无法查询地址：	Can’t look up the address: 
-[0-9]{5,6}|中国	
-无法联网查询地址：	
+正在查询	
+腾讯位置服务：	Tencent location service: 
 关闭	Close
 正在定位…	Locating…
 回到我的位置	Back to my location
 发送	Send
-正在查询地址…	
+正在查询地址…	Looking up the address…
 地图上选定的位置	Location picked on the map
+这个版本没有配置腾讯位置服务，只能显示经纬度	This build has no Tencent location service; only coordinates can be shown
 无法确定当前位置	Cannot find your current location
 可以拖动地图，选一个位置发送	Drag the map to pick a location to send
  正在和你共享实时位置	 is sharing a live location with you
@@ -602,8 +601,8 @@ AMR · 最小，约 0.1 MB/分钟	AMR · smallest, ~0.1 MB/min
 安装包与发布信息不一致，已停止安装	The package doesn’t match the release info; install stopped
 新版本与当前应用的签名不同，无法直接覆盖。如当前是旧的调试版，请先卸载，再安装正式版	The new build’s signature differs from the current app, so it can’t overwrite it. If this is an old debug build, uninstall it first, then install the release build
 无法核对应用签名	Can’t verify the app signature
-已同步其他设备的设置	Settings synced from your other devices
 设置同步失败	Settings sync failed
+已同步其他设备的设置	Settings synced from your other devices
 图片压缩失败，按原图发送	Image compression failed; sending the original
 视频压缩失败，按原片发送	Video compression failed; sending the original
 音频压缩失败，按原文件发送	Audio compression failed; sending the original file
@@ -633,6 +632,9 @@ AMR · 最小，约 0.1 MB/分钟	AMR · smallest, ~0.1 MB/min
 这个分机最多同时登录 (\\d+) 台设备，请先在其他设备上退出	
 这个分机不允许在 (.+) 上登录，请联系管理员	
 呼叫失败：此分机正在 (.+) 上通话，本机暂时不能拨打(.*)	
+联系人同步失败	Contacts sync failed
+其他设备的联系人未能全部保存	
+已同步其他设备的联系人	Contacts synced from your other devices
 版本信息无效	Invalid version
 安装包信息无效	Invalid package info
 开启骚扰拦截	Enable blocking
@@ -677,6 +679,7 @@ AMR · 最小，约 0.1 MB/分钟	AMR · smallest, ~0.1 MB/min
 音频输出初始化失败	Audio output initialization failed
 视频解码失败	Video decode failed
 返回	Back
+请输入您要发送的消息	Type your message
 按住 说话	Hold to talk
 按住说话，松开发送，上滑取消	Hold to talk, release to send, slide up to cancel
 表情	Emoji
@@ -711,7 +714,11 @@ AMR · 最小，约 0.1 MB/分钟	AMR · smallest, ~0.1 MB/min
 已撤回	Recalled
 你	You
  撤回了一条消息	 recalled a message
+已读	Read
+未读	Not read
 点此重新发送	tap to send again
+已在另一台	
+  · 点此重发	
 未送达，点此重发	Not delivered—tap to resend
 正在上传…	Uploading…
 对方：	Them: 
@@ -820,6 +827,7 @@ SIP 引擎未启动	SIP engine not started
 线路暂时无法使用	The line is temporarily unavailable
 无法播放提示语音	Can’t play the prompt audio
 改用 UDP 连接	Switch to a UDP connection
+同步内容未能应用	Could not apply synced content
 无法播放	Can’t play
 群聊	Group
  条新短信）	 new texts)
@@ -857,10 +865,29 @@ SIP 引擎未启动	SIP engine not started
 预览不可用 	Preview unavailable 
 信息获取失败 	Couldn’t fetch info 
 解析失败	Parse failed
+不再询问	
+麦克风	Microphone
+通话时让对方听到你的声音、录制语音消息	So the other side hears you in calls, and for voice messages
+摄像头	Camera
+视频通话、拍照和录像发送	Video calls, taking photos and videos to send
+发送位置、共享实时位置，紧急呼叫时告诉接警员你在哪里	Send your location, share it live, and tell emergency services where you are
+识别本机通话状态，来电时避免冲突	Knows when the phone is in a call, so calls do not clash
+通知	Notifications
+来电、新短信和未接来电提醒	Alerts for calls, new messages and missed calls
+授权检查	Permission check
+LineFacet 需要下面这些权限才能正常通话和收发消息。全部授权后才能登录。	LineFacet needs these permissions for calls and messages. You can sign in once all are allowed.
+已授权	Allowed
+未授权	Not allowed
+去系统设置授权	Allow in system settings
+一键授权	Allow all
+还没有授权：	Not allowed yet: 
+。系统不再弹出询问，请在系统设置的“权限”里打开，回来后会自动检查。	. Android will not ask again: switch them on under Permissions in the system settings; this page checks again when you come back.
+。必须全部授权后才能进行下一步。	. All must be allowed to continue.
 密码加密保存失败：	Failed to save the password encrypted: 
 密钥不存在	The key doesn’t exist
 密钥删除失败：	Key deletion failed: 
 无法获取位置	Can’t get location
+无法查询地址：	Can’t look up the address: 
 正在确定您的位置…	Determining your location…
 您在：	You’re at: 
  附近\n	 nearby\n
@@ -1112,14 +1139,13 @@ M月d日 HH:mm	MMM d HH:mm
 群公告（留空为清除）	Group notice (empty to clear)
 发布	Publish
 选择要提醒的人	Who to mention
-已读	Read
-未读	Not read
 消息已读情况	Read by
 短信已读状态无法读取	Can’t read the text read-status
 短信已读状态无法保存	Can’t save the text read-status
 [有人@我] 	[Mentioned] 
 已受理	Accepted
 等待应答	Ringing
+暂时连不上服务端，恢复后自动发送	Cannot reach the server; sent when it is back
 昨天 	Yesterday 
 月	/
 日	@@EMPTY@@
@@ -1340,6 +1366,9 @@ x86（32 位）	x86 (32-bit)
 此分机正在	This extension is in a call on
 Messages also go out during a call (server doc 多设备登录 §6).	Messages also go out during a call.
 本端挂断	You hung up
+发送失败：对方分机已删除	Not sent: the extension was deleted
+发送失败：对方的客户端不能接收	Not sent: their app cannot receive it
+已在另一台设备上取消发送	Cancelled on another device
 Messages missed while this device was off (server doc 群组短信 §5), oldest first, 200 at a time.	
 The attachment appears in the conversation as soon as it is chosen, "正在上传" (server doc 文件短信 §4).	
 INVITE 失败：488	
@@ -1368,6 +1397,8 @@ REGISTER 成功
 呼叫失败：	Call failed: 
 （结束信令未确认）	
 已拒接	Rejected
+ 已受理	
+ 未受理	
 未连接服务器	
 服务端暂不支持实时位置共享，请联系服务端开启	The server does not support live location yet; ask the administrator to enable it
 服务端没有开启群组功能	The server has no group messaging
@@ -1397,7 +1428,8 @@ REGISTER 成功
 （远端状态待核对）	
 呼叫已结束	Call ended
 挂断未确认：	
-未受理	Not accepted
+发送失败：已取消或对方分机已删除	Not sent: cancelled, or the extension was deleted
+发送失败：对方分机不存在或已停用	Not sent: no such extension, or it is disabled
 对方当前不在线，位置暂时发不过去	The other side is offline; your location cannot be delivered now
 消息太长，最多 	The message is too long; at most 
 通话质量 	
@@ -1424,13 +1456,16 @@ REGISTER 成功
 视频启动失败，转为语音：	
 短信发送失败：	
 群组	Group
+已读未能上报（SIP 	Read state not reported (SIP 
+），登录后再报	
 号码类型查询失败：	Checking the number failed: 
 群组已读未同步：	Group read position not synced: 
 上传失败：	Upload failed: 
 视频已开启	Video on
 对方没有打开视频：对方能看到你，你看不到对方	The other side did not turn on video: it can see you, you cannot see it
 对方未同意打开视频，继续语音通话	The other side did not turn on video; the voice call goes on
-对方的软件没有弹出视频请求（对方的版本较旧或当前不能视频），继续语音通话	The other side's app did not show the video request (older version or video unavailable); the call continues as voice
+视频请求没有收到 180：对方或服务端直接回复了不带视频的 200	
+对方没有收到视频请求（对方或服务端直接回复了语音应答），继续语音通话	The video request never reached them (they or the server answered voice-only); the call continues as voice
 开启视频失败：	
 对方当前的网络设置不支持视频，继续语音通话	The other side's network settings do not allow video; the call continues as voice
 关闭视频失败：	Turning off video failed: 
@@ -1452,6 +1487,9 @@ REGISTER 成功
  · 语音地址 	
 媒体关闭异常：	Media close error: 
 录音关闭异常：	Recording close error: 
+已读未能上报，登录后再报：	Read state not reported; again after sign-in: 
+消息重发失败，稍后再试：	
+消息补发失败：	
 位置发送失败（	Location not sent (
 未送达：	Not delivered: 
 群组资料读取失败：	Reading the group failed: 
@@ -1464,17 +1502,16 @@ REGISTER 成功
 有新来电	New incoming call
 信令异常：	
 信令中断，远端状态待核对	
-未发送：	
 发送失败，状态待核对：	
 群组消息补齐失败：	Fetching missed group messages failed: 
 未知原因	unknown reason
 发送失败：	Sending failed: 
-对方的软件没有弹出视频请求，继续语音通话	The other side's app did not show the video request; the call continues as voice
 开启视频失败	Couldn’t start video
 [图片]	[Picture]
 [视频]	[Video]
 [音频]	[Audio]
-对端未接受视频	The other side did not accept video
+视频请求被拒绝（SIP 	Video request refused (SIP 
+），继续语音通话	
 正在处理	Processing
 对方振铃	Ringing the other party
 早期媒体	Early media
@@ -1643,6 +1680,7 @@ SIP 结束信令未确认，请核对实际时长后结算
 交易编号冲突	
 此通话已经按其他参数结算	
 程序异常中断，请人工核对通话时长	
+Record the server's answer on the message row (docs/server/未读已读与离线消息.md §3–4).	
 One group action (server doc 群组短信 §3): MESSAGE to sip:groups@server. Returns (status, answer body).	
 SIP Digest challenge 缺少 realm 或 nonce	
 不支持服务端要求的 Digest qop	
@@ -1844,6 +1882,18 @@ JPEG 段截断
 解码失败：	
 缺少 	
  动态库	
+通话结束	Call ended
+对方未接听	No answer
+对方忙	Busy
+已转到语音留言	Went to voicemail
+同步	
+失败（SIP 	
+同步失败：	Sync failed: 
+设置同步：读取失败（SIP 	Settings sync: could not read (SIP 
+设置同步：服务端不接受 	Settings sync: the server refused 
+联系人同步：服务端不接受（	Contacts sync: the server refused (
+SIP 200 已受理	
+SIP 202 已受理	
 线路池号码无效或与分机重复	
 线路池须包含 1–32 个不重复分机	
 线路池成员必须为已配置的分机或中继	

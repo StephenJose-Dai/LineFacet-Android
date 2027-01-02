@@ -20,7 +20,7 @@ class LiveLocation(unittest.TestCase):
         p = client.Phone.__new__(client.Phone)
         p.events = queue.Queue(); p.live_in = {}; p.live_error = None
         sent = []
-        p.client = types.SimpleNamespace(registered=True, send_location=lambda t, d: (sent.append((t, d)), status)[1])
+        p.client = types.SimpleNamespace(registered=True, send_live_location=lambda t, d: (sent.append((t, d)), status)[1])
         return p, sent
 
     def test_send_and_refusals(self):

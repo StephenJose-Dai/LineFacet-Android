@@ -97,6 +97,9 @@ jobs:
         env:
           KEYSTORE: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          # 腾讯位置服务 Key 只在这里从仓库 Secrets 注入，源码里没有
+          LF_TENCENT_KEY: ${{ secrets.TENCENT_MAP_KEY }}
+          LF_TENCENT_SK: ${{ secrets.TENCENT_MAP_SK }}
         run: |
           export RELEASE_KEYSTORE_FILE="$RUNNER_TEMP/release.keystore"
           trap 'rm -f "$RELEASE_KEYSTORE_FILE"' EXIT

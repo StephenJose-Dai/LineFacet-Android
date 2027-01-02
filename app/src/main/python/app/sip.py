@@ -216,6 +216,23 @@ def video_answer_direction(peer, we_send):
 
 
 
+# 未读、已读与离线消息 (server V27.01.011100, docs/server/未读已读与离线消息.md)
+STATUS_TYPE='application/vnd.linefacet.status+json'
+def message_id(call_id,sender):
+    """The id every side computes for a message: SHA-256(Call-ID + NUL + sender extension), first 32 hex digits."""
+    import hashlib
+    return hashlib.sha256(f'{call_id}\0{sender}'.encode('utf-8')).hexdigest()[:32]
+def parse_status(body):
+    """A status notice {"v":1,"state":"read","from":"1201","to":"1202","ids":[…],"at":…} or None."""
+    import json as _json
+    try:d=_json.loads(body.decode('utf-8'))
+    except Exception:return None
+    if not isinstance(d,dict) or not isinstance(d.get('state'),str) or not isinstance(d.get('ids'),list):return None
+    ids=[i.lower() for i in d['ids'][:2000] if isinstance(i,str) and re.fullmatch(r'[0-9A-Fa-f]{32}',i)]
+    return {'state':d['state'],'from':str(d.get('from') or ''),'to':str(d.get('to') or ''),'ids':ids,'at':d.get('at') if isinstance(d.get('at'),int) else None}
+# no answer from the server (or one of these): the message stays here and is sent again with the same Call-ID
+RETRY_CODES=(408,500,502,503,504)
+
 LOCATION_TYPE='application/vnd.linefacet.location+json'
 def parse_location(body):
     """{"v":1,"op":"start"|"update"|"stop","session":"…","lat":..,"lon":..,"acc":..,"time":..} (WGS-84) or None."""
@@ -300,7 +317,7 @@ class SipClient:
         self.pending_incoming = None; self.incoming_finals = {}; self.refresh_due_at = float("inf"); self.registered_until = 0; self.registered = False; self.expires = 300; self.call_id = secrets.token_hex(12)
         self.local_host = "0.0.0.0"; self.local_port = 0; self.cseq = 1
         self.communication_archive=None;self.message_finals={};self.last_invite_id=None
-        self.settings_version=0
+        self.settings_version=0;self.settings_rev=None;self.sync_heads=None
         # other devices of this extension (server doc 多设备登录): who is in a call (None = nobody), the newest
         # in-call notice number, a sign-out from the server, a ringing call taken elsewhere, seen messages
         self.other_call=None;self.other_call_n=0;self.signed_out='';self.elsewhere=None;self.seen_messages=[];self.login_id=''
@@ -469,7 +486,7 @@ class SipClient:
             f"Contact: <sip:{self.username}@{hostport(self.local_host,self.local_port)};transport={self.transport.lower()}>",
             f"Expires: {int(expires if expires is not None else self.expires)}", "User-Agent: NexusLink",*([f"X-LineFacet-Device: {self.device}"] if self.device and method=='REGISTER' and re.fullmatch(r'[A-Za-z0-9=;%._~-]{1,600}',self.device) else []),
             *([f'X-Device-Info: {self._device_info()}'] if method=='REGISTER' and re.fullmatch(r'[^\r\n\x00-\x1f]{1,400}',self._device_info()) else []),
-            *(['X-LineFacet-Sent: 1','X-LineFacet-Groups: 1'] if method=='REGISTER' else []),
+            *(['X-LineFacet-Sent: 1','X-LineFacet-Groups: 1','X-LineFacet-Status: 1','X-LineFacet-Settings: 1','X-LineFacet-Sync: 1'] if method=='REGISTER' else []),   # Settings/Sync: docs/server/设置同步.md, 联系人通话记录短信同步.md   # Status: 未读/已读 and offline messages (every renewal too)
             *([f'X-LineFacet-Location: {self.location}'] if method=='REGISTER' and re.fullmatch(r'[A-Za-z0-9=;%:._~-]{1,700}',self.location) else []),
         ]
         if authorization:
@@ -519,36 +536,92 @@ class SipClient:
             self.registered=False;self.registration_wanted=False;self.signed_out=limit
             raise RuntimeError(limit)
 
-    def send_message(self,target,text):
-        """SIP MESSAGE, not a guarantee of mobile SMS delivery."""
-        from .sip_server import Message, user
+    def _target(self,target):
+        from .sip_server import user
         if not self.registered:raise RuntimeError('SIP not registered')
-        # messages work during calls too (other devices of the extension may be in one)
         target=str(target).strip()
         if not target.startswith('sip:'):target=f'sip:{target}@{self.domain}'
         if any(c.isspace() or c in '<>;' for c in target):raise ValueError('Invalid SIP target')
-        user(target)
+        user(target);return target
+
+    def _deliver(self,target,ctype,body,cid,extra=()):
+        """One MESSAGE with its Digest retry (same Call-ID). Returns (status, headers, body); (0, {}, b'') when the
+        server did not answer at all."""
+        from .sip_server import Message
+        tag=secrets.token_hex(8);auth=None
+        for seq in (1,2):
+            hs=[('via',f'SIP/2.0/{self.transport} {hostport(self.local_host,self.local_port)};branch=z9hG4bK{secrets.token_hex(10)};rport'),('max-forwards','70'),('from',f'<sip:{self.username}@{self.domain}>;tag={tag}'),('to',f'<{target}>'),('call-id',cid),('cseq',f'{seq} MESSAGE'),('content-type',ctype)]+list(extra)
+            if auth:hs.append(auth)
+            try:result=self._transaction(Message(f'MESSAGE {target} SIP/2.0',hs,body).wire(),time.monotonic()+self.timeout)
+            except (TimeoutError,OSError):return 0,{},b''
+            status=result[3]
+            if seq==1 and status in (401,407):
+                challenge=parse_digest_challenge(result[1].get('proxy-authenticate' if status==407 else 'www-authenticate',''))
+                auth=('proxy-authorization' if status==407 else 'authorization',digest_authorization(self.username,self.password,'MESSAGE',target,challenge));continue
+            return status,result[1],result[2]
+        return 401,{},b''
+
+    def _sent(self,archive,aid,status,headers):
+        """Record the server's answer on the message row (docs/server/未读已读与离线消息.md §3–4)."""
+        if not (archive and aid):return
+        if status==0 or status in RETRY_CODES:
+            # kept here and sent again (same Call-ID) after login / every minute, also after a restart
+            archive.update(aid,queued=True,retry_at=time.time()+60,state='暂时连不上服务端，恢复后自动发送');return
+        data={'queued':False}
+        st=(headers.get('x-linefacet-state') or '').strip().lower()
+        if 200<=status<300 and st:
+            data.update(sstate=st,receipt=(headers.get('x-linefacet-receipt') or '').strip()=='1')
+            if st=='read':data['read']=True
+        archive.response(aid,status)
+        row=archive.get(aid) if hasattr(archive,'get') else None
+        if row and row.get('read'):data.pop('sstate',None);data['read']=True   # a status notice came first: never back to 未读
+        archive.update(aid,**data)
+
+    def send_message(self,target,text,*,call_id=None,archive_id=None):
+        """SIP MESSAGE, not a guarantee of mobile SMS delivery. `call_id`/`archive_id`: sending the same message again."""
+        target=self._target(target)
         body=text.encode('utf-8')
         if not body or len(body)>16000:raise ValueError('Invalid MESSAGE length')
-        cid=secrets.token_hex(16);tag=secrets.token_hex(8);archive=self.communication_archive
-        aid=archive.begin('MESSAGE',cid,self.username,self.username,target,route=f'{self.server}:{self.port}',body=body,content_type='text/plain; charset=utf-8',direction='呼出') if archive else None
-        try:
-            for seq in (1,2):
-                hs=[('via',f'SIP/2.0/{self.transport} {hostport(self.local_host,self.local_port)};branch=z9hG4bK{secrets.token_hex(10)};rport'),('max-forwards','70'),('from',f'<sip:{self.username}@{self.domain}>;tag={tag}'),('to',f'<{target}>'),('call-id',cid),('cseq',f'{seq} MESSAGE'),('content-type','text/plain; charset=utf-8')]
-                if seq==2:hs.append((auth_name,auth))
-                result=self._transaction(Message(f'MESSAGE {target} SIP/2.0',hs,body).wire(),time.monotonic()+self.timeout)
-                status=result[3]
-                if seq==1 and status in (401,407):
-                    auth_name='proxy-authorization' if status==407 else 'authorization'
-                    challenge=parse_digest_challenge(result[1].get('proxy-authenticate' if status==407 else 'www-authenticate',''))
-                    auth=digest_authorization(self.username,self.password,'MESSAGE',target,challenge);continue
-                if archive:archive.response(aid,status)
-                return status
+        cid=call_id or secrets.token_hex(16);archive=self.communication_archive
+        aid=archive_id or (archive.begin('MESSAGE',cid,self.username,self.username,target,route=f'{self.server}:{self.port}',body=body,content_type='text/plain; charset=utf-8',direction='呼出') if archive else None)
+        # queued until the server answers: a restart in between sends it again with the same Call-ID
+        if archive and aid:archive.update(aid,mid=message_id(cid,self.username),queued=True,retry_at=time.time()+90)
+        try:status,headers,_=self._deliver(target,'text/plain; charset=utf-8',body,cid,[('x-linefacet-status','1')])
         except Exception:
             if archive:archive.finish(aid,'transaction_error',False)
             raise
+        self._sent(archive,aid,status,headers)
+        return status
 
-    def send_location(self,target,data):
+    def send_status(self,op):
+        """An op for the server's message status service (read / cancel / state). (status, answer dict)."""
+        import json as _json
+        target=self._target(f'sip:messages@{self.domain}')
+        status,_,body=self._deliver(target,STATUS_TYPE,_json.dumps(op,separators=(',',':')).encode('utf-8'),secrets.token_hex(16))
+        try:answer=_json.loads(body.decode('utf-8')) if body else {}
+        except Exception:answer={}
+        return status,answer if isinstance(answer,dict) else {}
+
+    def _send_json(self,user,ctype,data):
+        import json as _json
+        target=self._target(f'sip:{user}@{self.domain}')
+        status,_,body=self._deliver(target,ctype,_json.dumps(data,ensure_ascii=False,separators=(',',':')).encode('utf-8'),secrets.token_hex(16))
+        try:answer=_json.loads(body.decode('utf-8')) if body else {}
+        except Exception:answer={}
+        return status,answer if isinstance(answer,dict) else {}
+    def send_settings(self,data):
+        """{"action":"get"|"set",…} to sip:settings@server; results come back as MESSAGE (settings_sink)."""
+        return self._send_json('settings','application/vnd.linefacet.settings+json',data)
+    def send_sync(self,data):
+        """{"op":"get"|"set","kind":…} to sip:sync@server; (status, the 200's JSON body)."""
+        return self._send_json('sync','application/vnd.linefacet.sync+json',data)
+
+    def _send_typed(self,target,ctype,body,extra=()):
+        target=self._target(target)
+        status,_,answer=self._deliver(target,ctype,body,secrets.token_hex(16),extra)
+        return (status or 408),answer
+
+    def send_live_location(self,target,data):
         """Live location sharing (application/vnd.linefacet.location+json, docs/server/实时位置共享.md): one
         start / update / stop. Nothing is archived on the phone; returns the SIP status."""
         from .sip_server import Message, user
@@ -621,19 +694,15 @@ class SipClient:
             return status,result[2]
         return 401,b''
 
-    def send_file(self,target,file_id,meta=None,*,voice=False,archive_id=None):
+    def send_file(self,target,file_id,meta=None,*,voice=False,archive_id=None,call_id=None):
         """Send a file message (SIP MESSAGE, Content-Type application/vnd.linefacet.file+json, body {"id":..}).
         The file must already be uploaded to the file service; the server keeps the audit copy.
-        `meta` (dict or JSON string of name/kind/size/…) is only used for the local sent bubble, not the wire."""
-        from .sip_server import Message, user
+        `meta` (dict or JSON string of name/kind/size/…) is only used for the local sent bubble, not the wire.
+        `call_id`: sending the same message again (no answer before), same Call-ID."""
         import json as _json
-        if not self.registered:raise RuntimeError('SIP not registered')
         # messages work during calls too (other devices of the extension may be in one)
         if not re.fullmatch(r'[0-9a-fA-F]{32}',str(file_id or '')):raise ValueError('Invalid file id')
-        target=str(target).strip()
-        if not target.startswith('sip:'):target=f'sip:{target}@{self.domain}'
-        if any(c.isspace() or c in '<>;' for c in target):raise ValueError('Invalid SIP target')
-        user(target)
+        target=self._target(target)
         ctype='application/vnd.linefacet.file+json'
         body=_json.dumps({'id':file_id,'voice':True} if voice else {'id':file_id}).encode('utf-8')   # {"id":..} (+ "voice": true)
         disp=meta if isinstance(meta,dict) else {}
@@ -643,27 +712,19 @@ class SipClient:
         disp=dict(disp) if isinstance(disp,dict) else {};disp['id']=file_id
         if voice:disp['voice']=True
         archive_body=_json.dumps(disp).encode('utf-8')
-        cid=secrets.token_hex(16);tag=secrets.token_hex(8);archive=self.communication_archive
+        cid=call_id or secrets.token_hex(16);archive=self.communication_archive
         if archive and archive_id:
             # the bubble shown while uploading becomes this message
             d={k:disp[k] for k in ('id','name','kind','mime','size','duration','state','width','height','voice','sha256') if k in disp}
             archive.update(archive_id,call_id=cid,file=d,state='等待应答',text='[语音]' if voice else '[文件] '+str(d.get('name') or '文件'));aid=archive_id
         else:aid=archive.begin('MESSAGE',cid,self.username,self.username,target,route=f'{self.server}:{self.port}',body=archive_body,content_type=ctype,direction='呼出') if archive else None
-        try:
-            for seq in (1,2):
-                hs=[('via',f'SIP/2.0/{self.transport} {hostport(self.local_host,self.local_port)};branch=z9hG4bK{secrets.token_hex(10)};rport'),('max-forwards','70'),('from',f'<sip:{self.username}@{self.domain}>;tag={tag}'),('to',f'<{target}>'),('call-id',cid),('cseq',f'{seq} MESSAGE'),('content-type',ctype)]
-                if seq==2:hs.append((auth_name,auth))
-                result=self._transaction(Message(f'MESSAGE {target} SIP/2.0',hs,body).wire(),time.monotonic()+self.timeout)
-                status=result[3]
-                if seq==1 and status in (401,407):
-                    auth_name='proxy-authorization' if status==407 else 'authorization'
-                    challenge=parse_digest_challenge(result[1].get('proxy-authenticate' if status==407 else 'www-authenticate',''))
-                    auth=digest_authorization(self.username,self.password,'MESSAGE',target,challenge);continue
-                if archive:archive.response(aid,status)
-                return status
+        if archive and aid:archive.update(aid,mid=message_id(cid,self.username),queued=True,retry_at=time.time()+90)
+        try:status,headers,_=self._deliver(target,ctype,body,cid,[('x-linefacet-status','1')])
         except Exception:
             if archive:archive.finish(aid,'transaction_error',False)
             raise
+        self._sent(archive,aid,status,headers)
+        return status
 
     def _seen_as(self,headers):
         """Address the server sees this phone under. Behind a router it differs from the phone's own, and the server
@@ -678,10 +739,17 @@ class SipClient:
         self._seen_as(headers)
         # File-SMS service advertised by the server (e.g. "http;port=8769;max=104857600"); empty = disabled.
         self.file_service=headers.get('x-linefacet-files','').strip()
+        self.status_ok=headers.get('x-linefacet-status','').strip()=='1'   # the server keeps offline messages and reports 未读/已读
         from .groups import caps as group_caps
         self.groups_caps=group_caps(headers.get('x-linefacet-groups','').strip())   # None: the server has no groups
-        m=re.search(r'version=(\d{1,18})',headers.get('x-linefacet-settings',''))
-        if m:self.settings_version=int(m.group(1))   # shared settings of this extension's devices
+        from .datasync import parse_heads,parse_settings_rev
+        # the server's settings version and heads of contacts/calls/messages; None: that sync is not offered
+        self.settings_rev=parse_settings_rev(headers.get('x-linefacet-settings',''))
+        self.sync_heads=parse_heads(headers.get('x-linefacet-sync','').strip())
+        sink=getattr(self,'register_sink',None)
+        if sink:
+            try:sink(self.settings_rev,self.sync_heads)
+            except Exception:pass
         from .conference import in_call
         self.other_call=in_call(headers.get('x-linefacet-devices',''))   # updated by every registration answer
         from .conference import parse_caps
@@ -905,6 +973,14 @@ class SipClient:
                     self.other_call_n=ev[3];self.other_call=ev[2] if ev[1] else None
                     return {'event':'in-call','device':self.other_call}
                 return None
+            if (req.get('content-type') or '').split(';')[0].strip().lower()==STATUS_TYPE:
+                # 未读/已读 from the server (read, expired, unsupported, cancelled): 200, silent, never a text message
+                packet=self._incoming_response(req,peer,200,'OK','');self.message_finals[key]=(now+64,packet)
+                data=parse_status(req.body);sink=getattr(self,'status_sink',None)
+                if data and sink:
+                    try:sink(data)
+                    except Exception:pass
+                return {'event':'status'} if data else None
             if (req.get('content-type') or '').split(';')[0].strip().lower()==LOCATION_TYPE:
                 # live location sharing: a position every few seconds, never a text message or an archive row
                 packet=self._incoming_response(req,peer,200,'OK','');self.message_finals[key]=(now+64,packet)
@@ -924,12 +1000,17 @@ class SipClient:
                     try:sink(data)
                     except Exception:pass   # the sink logs its own problems
                 return {'event':'group'} if data else None
-            if (req.get('content-type') or '').split(';')[0].strip().lower()=='application/vnd.linefacet.settings+json':
-                # another device of this extension changed the shared settings: not a text message
+            if (req.get('content-type') or '').split(';')[0].strip().lower() in ('application/vnd.linefacet.settings+json','application/vnd.linefacet.sync+json'):
+                # settings results / data changes from sip:settings@ and sip:sync@: 200, silent, never a text message
                 packet=self._incoming_response(req,peer,200,'OK','');self.message_finals[key]=(now+64,packet)
-                try:self.settings_version=int(__import__('json').loads(req.body.decode('utf-8')).get('version',0))
-                except (ValueError,UnicodeError,AttributeError,TypeError):pass
-                return {'event':'settings'}
+                settings='settings+json' in req.get('content-type').lower()
+                try:data=__import__('json').loads(req.body.decode('utf-8'))
+                except (ValueError,UnicodeError):data=None
+                sink=getattr(self,'settings_sink' if settings else 'sync_sink',None)
+                if isinstance(data,dict) and sink:
+                    try:sink(data)
+                    except Exception:pass
+                return {'event':'settings' if settings else 'sync'}
             if (req.get('content-type') or '').split(';')[0].strip().lower()==ROSTER_TYPE:
                 packet=self._incoming_response(req,peer,200,'OK','');self.message_finals[key]=(now+64,packet)
                 try:roster=parse_roster(req.body)
@@ -948,6 +1029,7 @@ class SipClient:
             vms=[m.group(1) for k,v in req.headers if k=='x-linefacet-missed' for m in [re.search(r'voicemail=([0-9a-f]{32})',v)] if m]
             # File messages (application/vnd.linefacet.file+json) are de-duplicated by their server message id,
             # because the server resends (with a fresh Call-ID) until acknowledged.
+            mid=''
             if (req.get('content-type') or '').split(';')[0].strip().lower()=='application/vnd.linefacet.file+json':
                 import json as _json
                 try:mid=str(_json.loads(req.body.decode('utf-8')).get('message',''))
@@ -976,6 +1058,14 @@ class SipClient:
                 else:
                     aid=archive.begin('MESSAGE',req.get('call-id'),self.username,sender,self.username,peer=str(peer[0]),route=f'{self.server}:{self.port}',body=req.body,content_type=req.get('content-type'),sequence=req.get('cseq'),direction='呼入',voicemails=vms,**extra)
                 archive.response(aid,200)
+                if aid:
+                    # the message id (§2): a file message names it; otherwise SHA-256 of Call-ID and sender
+                    if sent:
+                        st=(req.get('x-linefacet-state') or '').strip().lower()
+                        d={'mid':message_id(req.get('call-id'),self.username)}
+                        if st:d.update(sstate=st,receipt=(req.get('x-linefacet-receipt') or '').strip()=='1',read=st=='read')
+                        archive.update(aid,**d)
+                    else:archive.update(aid,rid=(mid or message_id(req.get('call-id'),sender)).lower())
             except Exception:
                 self._incoming_response(req,peer,500,'Archive Unavailable','');return None
             packet=self._incoming_response(req,peer,200,'OK','');self.message_finals[key]=(now+64,packet)
@@ -1108,7 +1198,7 @@ class SipClient:
             return None
         # The video follows the call's own mode (SRTP or not, as the voice was set up), not this phone's
         # setting: the two phones may have different settings, the call has one.
-        if offered and not offered.get('disabled') and bool(offered.get('secure'))==self._call_secure(d):
+        if offered and not offered.get('disabled'):
             # The peer asks to turn the call into a video call (server doc 分机视频通话 §4): 180 Ringing at once,
             # then the user accepts or declines on screen; no choice within VIDEO_ASK seconds = declined.
             trying=self._incoming_response(req,peer,180,'Ringing','')

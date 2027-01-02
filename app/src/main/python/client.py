@@ -15,7 +15,7 @@ from array import array
 from pathlib import Path
 import blocking
 from vault import RecordingWriter, recover
-from app.sip import SipClient, RtpMediaSession, CallCancelled, HoldUncertain
+from app.sip import SipClient, RtpMediaSession, CallCancelled, HoldUncertain, RETRY_CODES
 from app.sip_early_playback import EarlyPlayback
 from app.video_h264 import VideoSession
 from app.conference import UpgradeRequired, extensions, target as conference_target, action as conference_body
@@ -71,6 +71,9 @@ class History:
             kind,text=self.text[ident];obj=json.loads(text);obj.update(data);text=json.dumps(obj,ensure_ascii=False);self.text[ident]=(kind,text)
             sealed=self._seal(ident,text)
             if sealed:self.db.execute('UPDATE records SET data=? WHERE id=?',(sealed,ident))
+    def get(self,ident):
+        with self.lock:
+            t=self.text.get(ident);return json.loads(t[1]) if t else None
     def every(self,kind,limit=None):
         """Newest first."""
         with self.lock:
@@ -122,7 +125,7 @@ class History:
         with self.lock,self.db:
             for old in [i for i,(k,_) in self.text.items() if k==kind][:-BLOCKED_KEPT]:self._forget(old)
         return ident
-    def response(self,ident,code): self.update(ident,state=f'SIP {code} '+('已受理' if 200<=code<300 else '未受理'),end=now())
+    def response(self,ident,code): self.update(ident,state=Phone.sent_detail(code),end=now())
     def finish(self,ident,reason,confirmed=False): self.update(ident,state=f'{reason}（状态待核对）' if not confirmed else reason,end=now())
 
 BLOCKED_KEPT=500
@@ -250,6 +253,7 @@ REGISTER_EVERY=45   # also notices a server that restarted quickly and forgot th
 class Phone(threading.Thread):
     def __init__(self,history,events,backend=None):
         super().__init__(daemon=True);self.history=history;self.events=events;self.backend=backend;self.commands=queue.Queue();self.client=None;self.media=None;self.state='offline';self.call=None;self.recording=None;self.started_at=None;self.config={};self.stop_requested=threading.Event();self.cancel_requested=threading.Event();self.action_lock=threading.Lock();self.last_quality=0;self.last_media_error=None;self.want_mute=False;self.want_record=None;self.network_changed=False;self.last_keepalive=0;self.probing=True;self.unanswered=False;self.location_refused=None;self.early=None;self.ringing_at=None;self.rules={};history.refuse_text=lambda sender,body:blocking.text(self.rules,sender,body);history.warn=lambda s:self.log(s,'error');self.video=None;self.videolink=None;self.incoming_video=False;self.camera_ok=False;self.video_live=False;self.upgrade=None;self.call_target='';self.current_conference=None;self.signed_out='';self.seen_messages=[];self.video_asked=False;self.group_gaps={};self.group_refresh=set();self.purge_files=[];self.video_waiting=False;self.number_kinds={};self.live_in={};self.live_error=None;self.reset_probe()
+        from app.datasync import Syncer;self.sync=Syncer(self,str(history.root))   # settings, contacts, calls, messages of this extension
     def emit(self,kind,*args): self.events.put((kind,args))
     def log(self,s,level='info'):self.emit('log',level,str(s))
     def trace(self,arrow,data):
@@ -301,10 +305,10 @@ class Phone(threading.Thread):
         self.disconnect();self.config=cfg.copy();self.rules=cfg.get('block') or self.rules;self.status('registering','正在注册')
         try:
             self.client=SipClient(cfg['host'],cfg['port'],cfg['user'],cfg['password'],domain=cfg['domain'],transport=cfg['transport'],tls_ca=cfg.get('ca') or None,payloads=(0,8),timeout=5,media_advertise_host=cfg.get('media_host',''),media_advertise_port=cfg.get('media_port',0),secure_media=cfg.get('secure',False))
-            self.signed_out='';self.client.seen_messages=self.seen_messages;self.client.login_id=cfg.get('login_id','');self.client.group_sink=self._group_in;self.client.location_sink=self._location_in
+            self.signed_out='';self.client.seen_messages=self.seen_messages;self.client.login_id=cfg.get('login_id','');self.client.group_sink=self._group_in;self.client.location_sink=self._location_in;self.client.status_sink=self._status_in;self.client.register_sink=self.sync.on_register;self.client.settings_sink=self.sync.settings_notice;self.client.sync_sink=self.sync.sync_notice
             self.client.communication_archive=self.history;self.client.trace=self.trace;self.client.device=cfg.get('device','');self.client.network=cfg.get('network','');self.client.location=cfg.get('location','')
             self.client.video_port_cb=self._add_video_port   # lets the engine accept a mid-call add-video re-INVITE
-            result=self.client.register(120);self.upgrade=None;self.probing=True;self.unanswered=False;self.reset_probe();self.status('ready',f"已注册 · {cfg['user']} · {cfg['transport']} · SIP {result['status']}");self.log('REGISTER 成功');self.group_sync_due=True
+            result=self.client.register(120);self.upgrade=None;self.probing=True;self.unanswered=False;self.reset_probe();self.status('ready',f"已注册 · {cfg['user']} · {cfg['transport']} · SIP {result['status']}");self.log('REGISTER 成功');self.group_sync_due=True;self.outbox_due=True
         except UpgradeRequired as e:
             self.version_too_low(e);return
         except OSError as e:
@@ -368,7 +372,7 @@ class Phone(threading.Thread):
         if self.call:
             try:self.hangup()
             except Exception as e:self.log(str(e),'warn');self.finish('断开连接，远端状态待核对')
-        c=self.client;self.client=None
+        c=self.client;self.client=None;self.sync.signed_out()
         if c:
             try:
                 if c.registered:c.unregister()
@@ -572,9 +576,9 @@ class Phone(threading.Thread):
         try:
             try:self.require_registered()
             except Exception:
-                # Kept in the conversation, so that it can be sent again.
-                self.history.put('message',call_id='',account=self.config.get('user',''),source=self.config.get('user',''),target=target,direction='呼出',text=job['text'],state='未发送：'+('通话中' if self.call else '未连接服务器'),end=now());raise
-            code=self.client.send_message(target,job['text']);ok=200<=code<300;self.log(f'MESSAGE SIP {code}')
+                # not connected: kept here and sent by itself after login (same Call-ID from now on)
+                self.queue_text(target,job['text']);ok=True;raise
+            code=self.client.send_message(target,job['text']);ok=self.accepted(code);self.log(f'MESSAGE SIP {code}')
         except Exception as e:
             self.log(f'短信发送失败：{e}','warn')
             if isinstance(e,OSError) and self.client:self.client.refresh_due_at=0
@@ -583,9 +587,13 @@ class Phone(threading.Thread):
         if job['left']:self.commands.put(('send_next',(job,)))
     def message(self,target,text,request_id=None):
         try:
-            self.require_registered();code=self.client.send_message(target,text)
-            ok=200<=code<300
-            detail=f'SIP {code} '+('已受理' if ok else '未受理')
+            try:self.require_registered()
+            except Exception:
+                self.queue_text(target,text)
+                if request_id:self.emit('message_result',{'request':request_id,'ok':True,'detail':self.QUEUED})
+                self.emit('refresh');return
+            code=self.client.send_message(target,text)
+            ok=self.accepted(code);detail=self.sent_detail(code)
             self.log('MESSAGE '+detail)
             if request_id:self.emit('message_result',{'request':request_id,'ok':ok,'detail':detail})
         except Exception as exc:
@@ -655,6 +663,101 @@ class Phone(threading.Thread):
         if t:fields['time']=t
         if row:self.history.update(row,**fields);return row
         return self.history.put('message',**fields)
+    # ---- settings / contacts sync (app/datasync.py): the app hands its own over ----
+    def settings_local(self,items,account=''):self.sync.settings_local(json.loads(items) if isinstance(items,str) else items,account)
+    def contacts_local(self,records,account=''):self.sync.contacts_local(json.loads(records) if isinstance(records,str) else records,account)
+    def sync_ack(self,seq):self.sync.ack(int(seq))
+
+    # ---- message status (docs/server/未读已读与离线消息.md) ----
+    @staticmethod
+    def _who(x):
+        x=str(x or '');x=x[4:] if x.startswith('sip:') else x
+        return x.split('@')[0]
+    # ---- 未读、已读与离线消息 (docs/server/未读已读与离线消息.md) ----
+    def _status_in(self,d):
+        """A status notice from the server. read: our message was read (from = us), or we read it on another device
+        (to = us: marked read here too, never reported again). expired / unsupported / cancelled: not sent."""
+        me=self._who(self.config.get('user','') if self.config else '');want=set(d['ids']);hit=False
+        if not want:return
+        for r in self.history.every('message',5000):
+            out=r.get('direction')=='呼出'
+            if d['state']=='read':
+                if out and self._who(d['from'])==me and r.get('mid') in want and not r.get('read'):
+                    self.history.update(r['id'],read=True,sstate='read',queued=False);hit=True
+                elif not out and self._who(d['to'])==me and r.get('rid') in want and not r.get('read'):
+                    self.history.update(r['id'],read=True,reported=True);hit=True;self.read_elsewhere=getattr(self,'read_elsewhere',0)+1
+            elif out and r.get('mid') in want and d['state'] in self.NOT_SENT and not r.get('read'):
+                self.history.update(r['id'],sstate=d['state'],queued=False,state=self.NOT_SENT[d['state']]);hit=True
+        if hit:self.emit('refresh')
+    NOT_SENT={'expired':'发送失败：对方分机已删除','unsupported':'发送失败：对方的客户端不能接收','cancelled':'已在另一台设备上取消发送'}
+
+    def mark_read(self,peer):
+        """This conversation is on screen (app in front, screen unlocked): its messages are read. The server is told
+        (op read, at most 500 ids a time); what it did not take is told again after the next login."""
+        p=self._who(peer);hit=False
+        for r in self.history.every('message',5000):
+            if r.get('direction')=='呼入' and r.get('rid') and not r.get('read') and self._who(r.get('source'))==p:
+                self.history.update(r['id'],read=True);hit=True
+        self.report_reads()
+        if hit:self.emit('refresh')
+    def report_reads(self):
+        c=self.client
+        if not c or not c.registered or not getattr(c,'status_ok',False):return
+        rows=[r for r in self.history.every('message',5000) if r.get('direction')=='呼入' and r.get('rid') and r.get('read') and not r.get('reported')]
+        for i in range(0,len(rows),500):
+            part=rows[i:i+500]
+            try:status,answer=c.send_status({'op':'read','ids':[r['rid'] for r in part]})
+            except Exception as e:self.log(f'已读未能上报，登录后再报：{e}','warn');return
+            if status!=200 or answer.get('ok') is False:self.log(f'已读未能上报（SIP {status}），登录后再报','warn');return
+            for r in part:self.history.update(r['id'],reported=True)
+
+    def send_outbox(self,now_all=False):
+        """Messages the server never answered: sent again with the same Call-ID and body (the server only answers with
+        the current state if it had them), right after login, then every minute, also after a restart."""
+        c=self.client
+        if not c or not c.registered:return
+        t=time.time();sent=False
+        for r in reversed(self.history.every('message',5000)):
+            if r.get('direction')!='呼出' or not r.get('queued') or not r.get('call_id'):continue
+            if not now_all and (r.get('retry_at') or 0)>t:continue
+            self.history.update(r['id'],retry_at=t+60);sent=True
+            try:
+                f=r.get('file')
+                if f and f.get('id'):c.send_file(r.get('target'),f['id'],f,voice=bool(f.get('voice')),archive_id=r['id'],call_id=r['call_id'])
+                elif not f:c.send_message(r.get('target'),r.get('text',''),archive_id=r['id'],call_id=r['call_id'])
+            except Exception as e:self.log(f'消息重发失败，稍后再试：{e}','warn')
+        if sent:self.emit('refresh')
+    def _upkeep_messages(self):
+        """From poll(): queued messages and unreported reads, in a thread of their own (a send can take seconds)."""
+        if getattr(self,'_upkeep_busy',False):return
+        due=getattr(self,'outbox_due',True)
+        if not due and time.monotonic()-getattr(self,'outbox_checked',0)<20:return
+        self.outbox_due=False;self.outbox_checked=time.monotonic();self._upkeep_busy=True
+        def run():
+            try:
+                self.send_outbox(now_all=due)
+                if due:self.report_reads()
+            except Exception as e:self.log(f'消息补发失败：{e}','warn')
+            finally:self._upkeep_busy=False
+        threading.Thread(target=run,daemon=True).start()
+    QUEUED='暂时连不上服务端，恢复后自动发送'
+    @staticmethod
+    def accepted(code):
+        """Sent, or kept here to be sent again (no answer from the server)."""
+        return 200<=code<300 or code==0 or code in RETRY_CODES
+    def queue_text(self,target,text):
+        """Not connected: keep the message with its Call-ID; send_outbox sends it after login."""
+        import secrets as _s
+        from app.sip import message_id
+        cid=_s.token_hex(16);me=self.config.get('user','') if self.config else ''
+        self.history.put('message',call_id=cid,account=me,source=me,target=target,direction='呼出',text=text,content_type='text/plain; charset=utf-8',state=self.QUEUED,queued=True,retry_at=0,mid=message_id(cid,me))
+    @staticmethod
+    def sent_detail(code):
+        """The state text of a sent message after the server's answer. 200–299: sent (the server keeps offline
+        messages and delivers them later); the client never says the other side is offline."""
+        if 200<=code<300:return f'SIP {code} 已受理'
+        if code==0 or code in RETRY_CODES:return Phone.QUEUED
+        return {410:'发送失败：已取消或对方分机已删除',415:'发送失败：对方的客户端不能接收',480:'发送失败：对方分机不存在或已停用'}.get(code,f'SIP {code} 未受理')
     # ---- live location sharing (docs/server/实时位置共享.md) ----
     def live_location(self,peer,op,lat=0.0,lon=0.0,acc=0.0,session=''):
         """Our position to one extension: start, then update every few seconds, then stop."""
@@ -662,7 +765,7 @@ class Phone(threading.Thread):
         if op not in ('start','update','stop'):raise ValueError('op')
         data={'v':1,'op':op,'session':str(session)[:64],'time':int(time.time())}
         if op!='stop':data.update(lat=round(float(lat),6),lon=round(float(lon),6),acc=round(float(acc or 0),1))
-        status=self.client.send_location(str(peer),data)
+        status=self.client.send_live_location(str(peer),data)
         if status in (405,415,501):
             self.live_error={'peer':str(peer),'id':(self.live_error or {}).get('id',0)+1,'text':'服务端暂不支持实时位置共享，请联系服务端开启'}
         elif status in (404,480):
@@ -859,8 +962,7 @@ class Phone(threading.Thread):
         row=self._by_tag(tag)
         try:
             self.require_registered();code=self.client.send_file(target,file_id,meta,voice=bool(voice),archive_id=row['id'] if row else None)
-            ok=200<=code<300
-            detail=f'SIP {code} '+('已受理' if ok else '未受理')
+            ok=self.accepted(code);detail=self.sent_detail(code)
             self.log('FILE '+detail)
             if request_id:self.emit('message_result',{'request':request_id,'ok':ok,'detail':detail})
         except Exception as exc:
@@ -927,14 +1029,20 @@ class Phone(threading.Thread):
             else:
                 self._drop_video()
                 # no 180 came: the other side was never asked (old app, or it cannot do video now)
-                self.emit('detail','对方未同意打开视频，继续语音通话' if self.video_waiting else '对方的软件没有弹出视频请求（对方的版本较旧或当前不能视频），继续语音通话')
+                if self.video_waiting:self.emit('detail','对方未同意打开视频，继续语音通话')
+                else:
+                    # answered at once without asking anyone: an old app on the other side, or the server answers
+                    # mid-call video requests itself instead of passing them on (server doc 分机视频通话 §4)
+                    self.log('视频请求没有收到 180：对方或服务端直接回复了不带视频的 200','warn')
+                    self.emit('detail','对方没有收到视频请求（对方或服务端直接回复了语音应答），继续语音通话')
         except VideoCancelled:
             if not receiving:self._drop_video()
             self.emit('detail','已取消视频请求')
         except Exception as e:
             if not receiving:self._drop_video()
             t=str(e);self.log(f'开启视频失败：{t}','warn')
-            self.emit('detail','对方当前的网络设置不支持视频，继续语音通话' if 'video unsupported' in t else '对方未同意打开视频，继续语音通话' if '对端未接受视频' in t and self.video_waiting else '对方的软件没有弹出视频请求，继续语音通话' if '对端未接受视频' in t else '开启视频失败')
+            m=re.search(r'对端未接受视频：(\d{3})',t);code=m.group(1) if m else ''
+            self.emit('detail','对方当前的网络设置不支持视频，继续语音通话' if 'video unsupported' in t else '对方未同意打开视频，继续语音通话' if code and self.video_waiting else f'视频请求被拒绝（SIP {code}），继续语音通话' if code else '开启视频失败')
         finally:
             self.video_waiting=False;self.emit('refresh')
     def video_answer(self,accept,request_id=None):
@@ -1029,6 +1137,7 @@ class Phone(threading.Thread):
     def after_call(self,c):
         """The server signed this device out (another device took over, or the administrator): stop renewing
         and say why — once the current call, if any, is over."""
+        self.other_checked=time.monotonic()-25   # ask soon whether another device is still in a call
         if not c or not c.signed_out or self.call:return
         text=c.signed_out;self.signed_out=text;self.client=None;c.registration_wanted=False
         try:c.close()
@@ -1037,6 +1146,12 @@ class Phone(threading.Thread):
     def poll(self):
         c=self.client
         if not c:return
+        # "another device of this extension is in a call": ask the server again every 30 s (and right after our
+        # own call), so the banner goes as soon as that call is over instead of at the next renewal
+        if c.other_call is None:self.other_checked=None
+        elif not self.call and c.registered:
+            if getattr(self,'other_checked',None) is None:self.other_checked=time.monotonic()   # first seen: ask in 30 s
+            elif time.monotonic()-self.other_checked>=30:self.other_checked=time.monotonic();c.refresh_due_at=0
         if c.registration_due():
             try:
                 result=c.maintain_registration()
@@ -1049,7 +1164,8 @@ class Phone(threading.Thread):
             except Exception as e:
                 self.unanswered=False;self.reset_probe();self.status('offline','连接不上服务器，正在自动重试');self.log(str(e),'warn')
         if c.signed_out and not self.call:self.after_call(c);return
-        if not c.registered:return
+        if not c.registered:self.outbox_due=True;return   # back online: queued messages go at once
+        self._upkeep_messages();self.sync.tick()
         if getattr(self,'group_sync_due',False) and not self.call:
             self.group_sync_due=False
             try:self.group_sync()

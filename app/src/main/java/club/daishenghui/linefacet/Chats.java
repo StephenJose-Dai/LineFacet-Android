@@ -11,7 +11,7 @@ final class Chats {
     /** The same for 13800138000, +8613800138000 and sip:13800138000@server. */
     static String key(String peer){if(Groups.is(peer))return peer;return Numbers.hidden(peer)?"":Numbers.key(peer);}
     static List<Chat> group(List<JSONObject> newestFirst,JSONObject read){
-        Map<String,Chat> all=new LinkedHashMap<>();for(JSONObject o:newestFirst){String peer=Records.peer(o,true),key=key(peer);Chat c=all.get(key);if(c==null)all.put(key,c=new Chat(key,CallScreen.shortNumber(peer)));c.messages.add(o);if(Records.incoming(o)&&time(o).compareTo(readUntil(read,key))>0)c.unread++;}
+        Map<String,Chat> all=new LinkedHashMap<>();for(JSONObject o:newestFirst){String peer=Records.peer(o,true),key=key(peer);Chat c=all.get(key);if(c==null)all.put(key,c=new Chat(key,CallScreen.shortNumber(peer)));c.messages.add(o);if(Records.incoming(o)&&!o.optBoolean("read")&&time(o).compareTo(readUntil(read,key))>0)c.unread++;}
         return new ArrayList<>(all.values());
     }
     private static String time(JSONObject o){String t=o.optString("time");return t.substring(0,Math.min(19,t.length()));}
@@ -34,7 +34,11 @@ final class Chats {
         return (o.optBoolean("mention")?Lang.L("[有人@我] "):"")+(Records.incoming(o)?who+": ":"")+t;
     }
     static boolean sent(JSONObject o){return o.optString("state").contains("已受理");}
+    /** The other side was offline: kept, sent again by itself when it is back (no failure). */
     static boolean sending(JSONObject o){String s=o.optString("state");return s.equals("等待应答")||s.equals("正在上传");}
+    static final String QUEUED="暂时连不上服务端，恢复后自动发送";
+    /** The server never answered: kept on this phone and sent by itself after login (same Call-ID). */
+    static boolean queued(JSONObject o){return QUEUED.equals(o.optString("state"));}
     static boolean uploading(JSONObject o){return o.optString("state").equals("正在上传");}
     /** 16:15, 昨天 16:15, 12月24日 or 2025年12月25日. full: always with the time of day. */
     static String when(JSONObject o,String today,String yesterday,boolean full){

@@ -15,8 +15,26 @@ final class Contacts {
         }
     }
     private static void write(Context c,JSONArray a){
-        if(!locked)try{prefs(c).edit().putString("contacts",Vault.seal("contacts",a.toString())).apply();Blocker.send(c);return;}catch(java.security.GeneralSecurityException e){AppLog.e("联系人无法保存",e);}PhoneService.problem="系统密钥库暂时不可用，联系人没有保存";
+        if(!locked)try{prefs(c).edit().putString("contacts",Vault.seal("contacts",a.toString())).apply();Blocker.send(c);ContactsSync.changed(c);return;}catch(java.security.GeneralSecurityException e){AppLog.e("联系人无法保存",e);}PhoneService.problem="系统密钥库暂时不可用，联系人没有保存";
     }
+    /** The whole list, as the contacts sync left it. */
+    static void replace(Context c,List<JSONObject> list){write(c,new JSONArray(list));Avatars.prune(c,list);}
+    /** Saves this one contact (same id) as it is now. */
+    static void keep(Context c,JSONObject one){List<JSONObject> list=all(c);for(int i=0;i<list.size();i++)if(list.get(i).optString("id").equals(one.optString("id")))list.set(i,one);write(c,new JSONArray(list));}
+    /** Each extension has its own contacts: signing in with another one puts the current list aside and takes out that
+     *  extension's (the list from before belongs to the first extension that signs in). Nothing is uploaded for the wrong one. */
+    static synchronized void useAccount(Context c,String account){
+        SharedPreferences p=prefs(c);String owner=p.getString("contacts_owner","");if(account.isEmpty()||account.equals(owner))return;
+        SharedPreferences.Editor e=p.edit().putString("contacts_owner",account);
+        if(!owner.isEmpty()){
+            String mine=p.getString("contacts",""),theirs=p.getString("contacts@"+account,"");
+            if(mine.isEmpty())e.remove("contacts@"+owner);else e.putString("contacts@"+owner,mine);
+            if(theirs.isEmpty())e.remove("contacts");else e.putString("contacts",theirs);
+            e.remove("contacts@"+account);SettingsSync.forget(c);
+        }
+        e.commit();indexed=null;ContactsSync.changed(c);
+    }
+    static String account(Context c){SharedPreferences p=prefs(c);String u=p.getString("user",""),h=p.getString("host","");return u.isEmpty()?"":(u+"@"+h).toLowerCase(Locale.ROOT);}
     /** Encrypts the list of versions before 26.12.270032. */
     static void protect(Context c){String s=prefs(c).getString("contacts","");if(!s.isEmpty()&&!Vault.sealed(s))write(c,read(c));}
     /** Sorted by name. Entries from older versions get an id on first use. */

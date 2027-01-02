@@ -3,6 +3,10 @@ plugins { id 'com.android.application'; id 'com.chaquo.python' }
 // Version, repository and mirrors come from gradle.properties, or from -P options in GitHub Actions.
 def releaseVersion = (findProperty('appVersion') ?: '').toString().trim()
 def updateRepo = (findProperty('updateRepo') ?: '').toString().trim()
+// Tencent location service key: never in the source; GitHub Actions passes the repository secrets
+// TENCENT_MAP_KEY / TENCENT_MAP_SK as LF_TENCENT_KEY / LF_TENCENT_SK (see .github/workflows/build-android.yml).
+def tencentMapKey = (System.getenv('LF_TENCENT_KEY') ?: '').toString().trim()
+def tencentMapSk = (System.getenv('LF_TENCENT_SK') ?: '').toString().trim()
 def updateMirrors = file("$rootDir/update-mirrors.txt").readLines('UTF-8').collect { it.trim() }.findAll { it && !it.startsWith('#') }
 
 // Must match version_code() in tools/release.py and UpdateInfo.code().
@@ -33,6 +37,8 @@ android {
         versionName releaseVersion
         buildConfigField 'String', 'UPDATE_REPO', "\"$updateRepo\""
         buildConfigField 'String', 'UPDATE_MIRRORS', "\"${updateMirrors.join(',')}\""
+        buildConfigField 'String', 'TENCENT_KEY', "\"$tencentMapKey\""
+        buildConfigField 'String', 'TENCENT_SK', "\"$tencentMapSk\""
     }
     signingConfigs {
         release {

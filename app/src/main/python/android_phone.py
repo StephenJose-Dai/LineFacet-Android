@@ -65,10 +65,14 @@ class Bridge:
         self.state['incoming_events'] = []
     def submit(self, command, arguments='[]'):
         args = json.loads(arguments)
-        if command not in {'connect','disconnect','dial','answer','hangup','message','messages','dtmf','mute','hold','volume','speaker','record','autorecord','reconnect','check','device','block','report','file','file_begin','file_begin_again','file_failed','add_video','drop_video','video_answer','video_cancel','camera','number_check','group','group_create','group_send','group_file','group_recall','group_read','group_reads','group_sync','group_forget','live_location','conference','rejoin','conference_add','conference_mute','conference_remove','conference_end'}: raise ValueError('未知操作')
+        if command not in {'connect','disconnect','dial','answer','hangup','message','messages','dtmf','mute','hold','volume','speaker','record','autorecord','reconnect','check','device','block','report','file','file_begin','file_begin_again','file_failed','add_video','drop_video','video_answer','video_cancel','camera','number_check','group','group_create','group_send','group_file','group_recall','group_read','group_reads','group_sync','group_forget','live_location','mark_read','settings_local','contacts_local','sync_ack','conference','rejoin','conference_add','conference_mute','conference_remove','conference_end'}: raise ValueError('未知操作')
         self.phone.submit(command,*args)
     # Called directly, not through the phone thread, so lists also work during a call.
-    def records(self,kind):return json.dumps(self.history.every(kind),ensure_ascii=False)
+    def records(self,kind):return json.dumps(self._mine(self.history.every(kind)),ensure_ascii=False)
+    def _mine(self,rows):
+        """Only the records of the extension signed in (another extension's are kept but not shown)."""
+        user=(self.phone.config or {}).get('user','')
+        return rows if not user else [r for r in rows if r.get('account') in (None,'',user)]
     def delete(self,idents,recording_only):
         n=self.history.delete(json.loads(idents),bool(recording_only),keep=self.phone.call);self.refresh=True;return n
     def snapshot(self):
@@ -82,16 +86,16 @@ class Bridge:
             elif kind=='error':
                 self.state['detail']=str(args[0]);self.state['error']={'id':self.state.get('error',{}).get('id',0)+1,'text':str(args[0])}
         client=self.phone.client;self.state['retrying']=bool(client and client.registration_wanted and not client.registered)
-        if self.refresh or time.monotonic()-self.last_refresh>2:
-            self.state['calls']=self.history.rows('call')[:100]
+        if self.refresh or time.monotonic()-self.last_refresh>5:
+            self.state['calls']=self._mine(self.history.rows('call'))[:100]
             # by the time each was sent (a late delivery carries X-LineFacet-Time), newest first
-            messages=sorted(self.history.rows('message'),key=_when,reverse=True)
+            messages=sorted(self._mine(self.history.rows('message')),key=_when,reverse=True)
             self.state['messages']=messages[:100]
             current={r['id'] for r in messages if r.get('direction')=='呼入'}
-            new=[r for r in reversed(messages) if r.get('direction')=='呼入' and r['id'] not in self.known_incoming]
+            new=[r for r in reversed(messages) if r.get('direction')=='呼入' and r['id'] not in self.known_incoming and not r.get('synced')]   # earlier messages from the server: no alert
             if new:self.state['incoming_events']=(self.state['incoming_events']+new)[-100:]
             self.known_incoming|=current # older rows can reappear after deletions; never announce them again
-            self.refresh=False; self.last_refresh=time.monotonic()
+            self.refresh=False; self.last_refresh=time.monotonic(); self._big_rev=getattr(self,'_big_rev',0)+1
         if self.state['state']=='active' and self.phone.media:
             self.state['held']=bool(self.phone.client.dialog.get('local_held',False)) if self.phone.client and self.phone.client.dialog else False
             self.state['muted']=self.phone.media.mic_muted
@@ -114,8 +118,8 @@ class Bridge:
         self.state['video_offered']=bool(self.phone.incoming_video)
         try:self.state['file_service']=self.phone.file_service() or ''
         except Exception:self.state['file_service']=''
-        try:self.state['settings_version']=int(getattr(self.phone.client,'settings_version',0) or 0) if self.phone.client else 0
-        except Exception:self.state['settings_version']=0
+        # settings and contacts from the other devices of this extension, for the app to apply (by seq)
+        self.state['sync_out']=list(self.phone.sync.out)
         if vs and vs.error:self.state['video_error']=vs.error
         # Server-mixed conference: what the server offers, the current/ringing conference, and a version refusal.
         self.state['conference_caps']=client.conference_caps if client and client.registered else None
@@ -137,7 +141,15 @@ class Bridge:
         other=self.phone.other_call()
         self.state['other_call']=None if other is None else (other or '其他设备')
         self.state['signed_out']=self.phone.signed_out
-        return json.dumps(self.state,ensure_ascii=False,default=str)
+        self.state['read_elsewhere']=getattr(self.phone,'read_elsewhere',0)   # read on another device: clear the notice
+        # the two big lists (calls, messages) are serialised only when they changed, not every 350 ms
+        big={k:self.state[k] for k in ('calls','messages','incoming_events') if k in self.state}
+        key=getattr(self,'_big_rev',0)   # the lists change only in the refresh above
+        if key!=getattr(self,'_big_key',None):
+            self._big_key=key;self._big_json={k:json.dumps(v,ensure_ascii=False,default=str) for k,v in big.items()}
+        small=json.dumps({k:v for k,v in self.state.items() if k not in big},ensure_ascii=False,default=str)
+        parts=[f'{json.dumps(k)}:{v}' for k,v in self._big_json.items()]
+        return small[:-1]+(',' if len(small)>2 and parts else '')+','.join(parts)+'}'
     def shutdown(self):
         self.phone.submit('shutdown');self.phone.join(12)
         if not self.phone.is_alive():self.history.db.close()

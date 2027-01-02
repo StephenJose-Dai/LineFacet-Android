@@ -138,11 +138,43 @@ final class Media {
         try {
             BitmapFactory.Options o = new BitmapFactory.Options(); o.inJustDecodeBounds = true;
             BitmapFactory.decodeFile(f.getAbsolutePath(), o);
-            if (o.outWidth <= 0) return null;
+            if (o.outWidth <= 0) return videoFrame(f, maxPx);   // a video: its first picture
             int s = 1; while (Math.max(o.outWidth, o.outHeight) / (s * 2) >= maxPx) s *= 2;
             BitmapFactory.Options d = new BitmapFactory.Options(); d.inSampleSize = s;
             return BitmapFactory.decodeFile(f.getAbsolutePath(), d);
         } catch (Throwable t) { return null; }
+    }
+
+    /** The first picture of a local video, at most maxPx wide or high (null for anything else). */
+    static Bitmap videoFrame(File f, int maxPx) {
+        android.media.MediaMetadataRetriever r = new android.media.MediaMetadataRetriever();
+        try {
+            r.setDataSource(f.getAbsolutePath());
+            Bitmap b = r.getFrameAtTime(0, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+            if (b == null) return null;
+            int m = Math.max(b.getWidth(), b.getHeight());
+            if (m <= maxPx) return b;
+            float k = maxPx / (float) m;
+            return Bitmap.createScaledBitmap(b, Math.max(1, Math.round(b.getWidth() * k)), Math.max(1, Math.round(b.getHeight() * k)), true);
+        } catch (Throwable t) { return null; } finally { try { r.release(); } catch (Throwable ignored) {} }
+    }
+
+    private static final java.util.Map<String, Integer> seconds = new java.util.concurrent.ConcurrentHashMap<>();
+    /** A video's length in seconds: from the message ("duration"), else from the local file; -1 unknown. */
+    static int videoSeconds(Context c, JSONObject f) {
+        int d = f.optInt("duration", -1);
+        if (d >= 0) return d;
+        String id = f.optString("id");
+        Integer s = seconds.get(id);
+        if (s != null) return s;
+        File file = local(c, id);
+        if (file == null) return -1;
+        android.media.MediaMetadataRetriever r = new android.media.MediaMetadataRetriever();
+        int v = -1;
+        try { r.setDataSource(file.getAbsolutePath()); String ms = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION); if (ms != null) v = (int) Math.round(Long.parseLong(ms) / 1000.0); }
+        catch (Throwable ignored) {} finally { try { r.release(); } catch (Throwable ignored) {} }
+        seconds.put(id, v);
+        return v;
     }
 
     // ------------------------------------------------------------------ viewing
